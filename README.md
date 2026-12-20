@@ -5,11 +5,20 @@ Hexagonal 3-wheel omnidirectional mobile manipulator: Arduino Mega real-time I/O
 ## Architecture
 
 ```text
-Host: frontend (Vite/Three.js :3000) -> nginx -> Flask API (:8001)
-                                                 | serial 115200
-Arduino Mega: 6 IR + 2 HC-SR04 + 3 line sensors, 3 omni motors + gripper/tilt/lifter
+Compute unit: Linux computer or SBC (Raspberry Pi optional)
+  frontend (Vite/Three.js :3000) -> nginx -> Flask API (:8001)
+                                                   | serial 115200
+Arduino Mega: real-time I/O — 6 IR + 2 HC-SR04 + 3 line sensors,
+              3 omni motors + gripper/tilt/lifter
+Optional secondary MCU: extra sensors/actuators, exposed to the host as
+              an auxiliary I/O node (host remains the compute unit)
 ```
 
+- The compute unit runs all planning, vision, APIs and the digital twin. Any Linux host or SBC
+  is supported; Raspberry Pi is one optional deployment target.
+- The Arduino Mega owns real-time sensor reads and actuator commands; the host never bit-bangs
+  drive/sensor timing. A secondary microcontroller may be added for extra I/O without changing
+  the host's role.
 - Digital twin runs locally in the browser (`frontend/src/engine`), independent of hardware.
 - Backend simulation (`ros2_ws/src/my_robot_automation/scripts/simulation_engine.py`) shares the same
   coordinate convention: **+X right, +Y forward, +Z up; heading 0 = +Y, clockwise positive; mm in the

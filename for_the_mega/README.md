@@ -1,5 +1,9 @@
 # Arduino Mega Firmware Notes
 
+The Arduino Mega is the real-time I/O board for drive motors, sensors and manipulator; the
+Linux host/SBC runs planning and is the only serial client. Optional secondary microcontrollers
+are auxiliary I/O only.
+
 The firmware source is authoritative for pins, commands and constants:
 `omni_motor_control/omni_motor_control.ino` + `config.h`.
 

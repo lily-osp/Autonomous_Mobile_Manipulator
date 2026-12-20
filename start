@@ -64,7 +64,7 @@ check_prerequisites() {
     
     # Check Docker
     if ! command -v docker &> /dev/null; then
-        print_error "Docker not installed. Run: ./setup --pc or ./setup --rpi"
+        print_error "Docker not installed. Run: ./setup --pc (Linux host/SBC; --rpi optional)"
         return 1
     fi
     
@@ -521,7 +521,7 @@ USAGE:
     ./start [MODE] [OPTIONS]
 
 MODES:
-    --hw, --hardware    Start in hardware mode (real sensors on Raspberry Pi)
+    --hw, --hardware    Start in hardware mode (real sensors; any Linux host/SBC)
     --sim, --simulation Start in simulation mode (simulated sensors)
     --test              Run system tests and interactive test menu
 

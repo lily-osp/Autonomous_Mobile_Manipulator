@@ -2,7 +2,7 @@
 
 #################################################################
 # LKS Robot Project - Unified Setup Script
-# Handles complete system setup for both Raspberry Pi and PC
+# Handles complete system setup for a Linux host/SBC (Raspberry Pi optional)
 #################################################################
 
 set -e
@@ -437,7 +437,7 @@ USAGE:
     ./setup [OPTIONS]
 
 OPTIONS:
-    --rpi               Setup for Raspberry Pi (hardware mode)
+    --rpi               Optional Raspberry Pi/SBC hardware setup (any Linux host works)
     --pc                Setup for PC/Development
     --skip-reboot       Skip reboot prompt (for automation)
     -h, --help          Show this help message

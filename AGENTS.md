@@ -8,3 +8,5 @@
   `POST /api/robot/emergency-stop`.
 - Hardware pin/command/constant truth is `for_the_mega/omni_motor_control/config.h` and the
   `.ino`; sensor geometry truth is `frontend/src/engine/sensor-layout.ts`.
+- Compute unit requirement is any Linux computer/SBC; Raspberry Pi is optional. Mega is I/O;
+  optional secondary MCU is auxiliary I/O only.
