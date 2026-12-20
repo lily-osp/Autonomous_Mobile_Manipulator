@@ -54,6 +54,8 @@ let lastSimTick = 0;
 let baseObstacles: Obstacle[] = [];
 let mapObstacles: Obstacle[] = [];
 let obstacleMeshes: THREE.Mesh[] = [];
+let followCamera = true;
+const lastFollowTarget = { x: 0, y: 0 };
 
 // ── RRT* state ──
 let rrtObstacles: Obstacle[] = [];
@@ -126,6 +128,22 @@ export function initDigitalTwin(container: HTMLElement) {
       state.position.y * 0.001,
       0
     );
+
+    if (followCamera && scene) {
+      const rx = robotGroup.position.x;
+      const ry = robotGroup.position.y;
+      const dx = rx - lastFollowTarget.x;
+      const dy = ry - lastFollowTarget.y;
+      if (Math.abs(dx) > 1e-5 || Math.abs(dy) > 1e-5) {
+        scene.camera.position.x += dx;
+        scene.camera.position.y += dy;
+        scene.controls.target.x += dx;
+        scene.controls.target.y += dy;
+        lastFollowTarget.x = rx;
+        lastFollowTarget.y = ry;
+        scene.controls.update();
+      }
+    }
 
     // Positive heading is clockwise from +Y, i.e. negative Z rotation.
     robotGroup.rotation.z = -(state.heading * Math.PI) / 180;
@@ -274,6 +292,9 @@ export function destroyDigitalTwin() {
   robotGroup = null;
   robotParts = null;
   containerEl = null;
+  followCamera = true;
+  lastFollowTarget.x = 0;
+  lastFollowTarget.y = 0;
   simMode = 'real';
   physicsEngine = new PhysicsEngine();
 
@@ -535,11 +556,13 @@ function clearObstacleMeshes() {
     scene.scene.children.forEach((child) => {
       if (child.userData.isTwinObstacle || child.userData.isTwinDecor) {
         scene!.scene.remove(child);
-        const mesh = child as THREE.Mesh;
-        mesh.geometry?.dispose();
-        const mat = mesh.material as THREE.Material | THREE.Material[];
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else mat?.dispose();
+        child.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else mat?.dispose();
+        });
       }
     });
   }
@@ -556,11 +579,15 @@ function addObstacleMesh(obs: Obstacle, tag: 'isTwinObstacle' | 'isTwinDecor' = 
   } else {
     geo = new THREE.BoxGeometry(w, d, h);
   }
+  const baseColor = obs.color ?? 0x8b4513;
   const mat = new THREE.MeshStandardMaterial({
-    color: obs.color ?? 0x8b4513,
-    roughness: 0.7,
+    color: baseColor,
+    emissive: baseColor,
+    emissiveIntensity: tag === 'isTwinDecor' ? 0.35 : 0.12,
+    roughness: 0.55,
+    metalness: 0.25,
     transparent: true,
-    opacity: 0.8,
+    opacity: tag === 'isTwinDecor' ? 0.92 : 0.9,
   });
   const mesh = new THREE.Mesh(geo, mat);
   if (obs.type === 'cylinder') mesh.rotation.x = Math.PI / 2;
@@ -568,6 +595,11 @@ function addObstacleMesh(obs: Obstacle, tag: 'isTwinObstacle' | 'isTwinDecor' = 
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.userData[tag] = true;
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({ color: tag === 'isTwinDecor' ? 0x9fd3ff : 0x6fa8ff, transparent: true, opacity: 0.28 })
+  );
+  mesh.add(edges);
   if (scene) scene.scene.add(mesh);
   if (registered) obstacleMeshes.push(mesh);
   return mesh;
@@ -822,6 +854,44 @@ export function syncMapObstaclesToTwin(obstacles: Array<{ x: number; y: number; 
     color: 0x6666ff,
   }));
   rebuildSceneObstacles();
+}
+
+export function setTwinCameraView(view: 'perspective' | 'top' = 'perspective') {
+  if (!scene) return;
+  const { camera, controls } = scene;
+  const rx = robotGroup?.position.x ?? 0;
+  const ry = robotGroup?.position.y ?? 0;
+  lastFollowTarget.x = rx;
+  lastFollowTarget.y = ry;
+  if (view === 'top') {
+    camera.up.set(0, 1, 0);
+    camera.position.set(rx, ry + 0.001, 11.5);
+    controls.target.set(rx, ry, 0);
+  } else {
+    camera.up.set(0, 0, 1);
+    camera.position.set(rx + 1.6, ry + 2.7, 1.95);
+    controls.target.set(rx, ry, 0.22);
+  }
+  camera.lookAt(controls.target);
+  controls.update();
+}
+
+export function setTwinCameraFollow(enabled: boolean) {
+  followCamera = enabled;
+  if (!enabled) return;
+  const rx = robotGroup?.position.x ?? 0;
+  const ry = robotGroup?.position.y ?? 0;
+  if (scene) {
+    const dx = rx - lastFollowTarget.x;
+    const dy = ry - lastFollowTarget.y;
+    scene.camera.position.x += dx;
+    scene.camera.position.y += dy;
+    scene.controls.target.x += dx;
+    scene.controls.target.y += dy;
+    lastFollowTarget.x = rx;
+    lastFollowTarget.y = ry;
+    scene.controls.update();
+  }
 }
 
 export function getSimulationMode(): 'real' | 'simulation' {

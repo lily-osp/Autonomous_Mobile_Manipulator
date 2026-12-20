@@ -15,14 +15,15 @@ function mkMat(
   color: number,
   emissive: number,
   emissiveIntensity: number,
-  roughness = 0.55
+  roughness = 0.5,
+  metalness = 0.25
 ): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color,
     emissive,
     emissiveIntensity,
     roughness,
-    metalness: 0,
+    metalness,
   });
 }
 
@@ -45,7 +46,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   }
   const body = new THREE.Mesh(
     new THREE.ExtrudeGeometry(bodyShape, { depth: BODY_H, bevelEnabled: false }),
-    mkMat(0x5588ee, 0x1a2a60, 0.45)
+    mkMat(0x244a8f, 0x0b1e45, 0.45, 0.42, 0.45)
   );
   // No rotation — body lies flat in XY, extruded upward in +Z (0 → BODY_H).
   // Front vertex at (0, HEX_R) = +Y direction. Matches wheels/sensors/arm.
@@ -67,7 +68,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     // Wheel tyre
     const wheel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.045, 0.045, 0.028, 16),
-      mkMat(0x445566, 0x1a2233, 0.35, 0.8)
+      mkMat(0x1a2438, 0x0a1220, 0.3, 0.78, 0.2)
     );
     wheel.position.set(wx, wy, 0.045);
     wheel.rotation.order = 'ZYX';
@@ -79,7 +80,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     // Hub cap accent
     const hub = new THREE.Mesh(
       new THREE.CylinderGeometry(0.018, 0.018, 0.030, 8),
-      mkMat(0x7799bb, 0x334455, 0.3)
+      mkMat(0x7fb4ff, 0x2b6cb0, 0.45, 0.35, 0.5)
     );
     hub.position.set(wx, wy, 0.045);
     hub.rotation.z = angle - Math.PI / 2;
@@ -90,7 +91,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     const by = Math.sin(angle) * (HEX_R - 0.02);
     const bracket = new THREE.Mesh(
       new THREE.BoxGeometry(0.022, 0.022, 0.075),
-      mkMat(0x334455, 0x112233, 0.25)
+      mkMat(0x162238, 0x0a1424, 0.25, 0.6, 0.3)
     );
     bracket.position.set(
       bx + (wx - bx) * 0.5,
@@ -106,7 +107,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   arrowS.closePath();
   const headingArrow = new THREE.Mesh(
     new THREE.ExtrudeGeometry(arrowS, { depth: 0.006, bevelEnabled: false }),
-    mkMat(0xff3333, 0xff3333, 0.7)
+    mkMat(0xff4d5f, 0xff3344, 0.85)
   );
   headingArrow.position.set(0, 0.14, 0.125);
   group.add(headingArrow);
@@ -124,7 +125,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   irMounts.forEach(({ x, y, z, bearingDeg }) => {
     const s = new THREE.Mesh(
       new THREE.BoxGeometry(0.028, 0.016, 0.014),
-      mkMat(0x00ff88, 0x00ff88, 0.6)
+      mkMat(0x35e0a1, 0x19a974, 0.65, 0.4, 0.2)
     );
     s.position.set(x, y, z);
     s.rotation.z = Math.PI / 2 - bearingDeg * Math.PI / 180;
@@ -140,7 +141,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   Object.values(SENSOR_MOUNTS).filter(mount => mount.kind === 'ultra').forEach(({ x, y, z, bearingDeg }) => {
     const s = new THREE.Mesh(
       new THREE.CylinderGeometry(0.013, 0.013, 0.020, 10),
-      mkMat(0x44ddff, 0x44ddff, 0.55)
+      mkMat(0x4db8ff, 0x2b7ad1, 0.65, 0.35, 0.3)
     );
     s.position.set(x, y, z);
     s.rotation.z = -bearingDeg * Math.PI / 180;
@@ -153,7 +154,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   Object.values(SENSOR_MOUNTS).filter(mount => mount.kind === 'line').forEach(({ x, y }) => {
     const s = new THREE.Mesh(
       new THREE.CircleGeometry(0.010, 8),
-      mkMat(0xffcc00, 0xffcc00, 0.7)
+      mkMat(0xffcc4d, 0xd99a00, 0.65, 0.45, 0.2)
     );
     s.position.set(x, y, 0.002);
     group.add(s);
@@ -169,7 +170,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   const MAST_CY   = MAST_BOT + MAST_H / 2; // z centre of mast cylinder
   const MAST_Y    = 0.19;                   // front placement
   const MAST_X    = 0.052;                  // half-gap between the two masts
-  const mastMat   = mkMat(0xff9900, 0x883300, 0.6, 0.4);
+  const mastMat   = mkMat(0xffa94d, 0x7a3f00, 0.55, 0.42, 0.35);
 
   [-MAST_X, MAST_X].forEach((mx) => {
     const mast = new THREE.Mesh(
@@ -194,7 +195,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   // Initial z driven by updateLifter(50) → z = 0.18 + 0.5×0.18 = 0.27
   const carriage = new THREE.Mesh(
     new THREE.BoxGeometry(MAST_X * 2 + 0.030, 0.028, 0.060),
-    mkMat(0xffcc33, 0x885500, 0.55, 0.45)
+    mkMat(0xffd166, 0x8a5500, 0.5, 0.42, 0.35)
   );
   carriage.position.set(0, MAST_Y, 0.27); // initial position (lifterHeight 50%)
   carriage.castShadow = true;
@@ -227,7 +228,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   // Gripper base crossbar at arm tip
   const gripperBase = new THREE.Mesh(
     new THREE.BoxGeometry(0.068, 0.018, 0.014),
-    mkMat(0xddeeff, 0x334455, 0.3)
+    mkMat(0xe2ecff, 0x3b6ea8, 0.32, 0.35, 0.45)
   );
   gripperBase.position.set(0, 0, 0.122);
   gripperBase.castShadow = true;
@@ -235,7 +236,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
 
   // Fingers (open/close in ±X, extend further in +Z)
   const fingerGeo = new THREE.BoxGeometry(0.010, 0.015, 0.045);
-  const fingerMat = mkMat(0xddeeff, 0x334455, 0.3);
+  const fingerMat = mkMat(0xe2ecff, 0x3b6ea8, 0.32, 0.35, 0.45);
 
   const leftFinger = new THREE.Mesh(fingerGeo, fingerMat);
   leftFinger.position.set(-0.024, 0, 0.146);
@@ -264,6 +265,28 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   gripperAssembly.add(tfMesh);
 
   group.add(gripperAssembly);
+
+  // ── 10. VISUAL ACCENTS — top deck + ground glow ring ────────────────────
+  const deck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.105, 0.105, 0.008, 6),
+    mkMat(0x10213f, 0x1b3f7a, 0.45, 0.35, 0.5)
+  );
+  deck.position.set(0, 0, BODY_H + 0.004);
+  group.add(deck);
+
+  const glowRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.285, 0.305, 64),
+    new THREE.MeshBasicMaterial({ color: 0x4c9aff, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false })
+  );
+  glowRing.position.z = 0.004;
+  group.add(glowRing);
+
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh && child !== glowRing) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+  });
 
   return {
     group,

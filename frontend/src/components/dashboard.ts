@@ -21,17 +21,17 @@ export function initDashboard(container: HTMLElement) {
       <div class="kpi-card">
         <span class="kpi-label">Front Left</span>
         <span class="kpi-value" id="kpi-ultra-fl">--</span>
-        <span class="kpi-unit">cm</span>
+        <span class="kpi-unit">mm</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Front Right</span>
         <span class="kpi-value" id="kpi-ultra-fr">--</span>
-        <span class="kpi-unit">cm</span>
+        <span class="kpi-unit">mm</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">TF-Luna</span>
         <span class="kpi-value" id="kpi-tfluna">--</span>
-        <span class="kpi-unit">cm</span>
+        <span class="kpi-unit">mm</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Mega</span>
@@ -187,6 +187,7 @@ function setLineColor(id: string, val: number) {
   if (!el) return;
   const dot = el.querySelector('.line-dot');
   if (dot) {
-    dot.className = `line-dot ${val > 0.5 ? 'active' : ''}`;
+    // Firmware polarity: higher ADC value (>512) means darker line detected.
+    dot.className = `line-dot ${val > 512 ? 'active' : ''}`;
   }
 }

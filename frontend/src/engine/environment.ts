@@ -5,7 +5,7 @@ import type { Obstacle } from '../types/twin';
 
 export function createEnvironment(scene: THREE.Scene) {
   // Scale reference — 1m cubes at origin corners
-  const scaleMat = new THREE.MeshStandardMaterial({ color: 0x555577, roughness: 0.5 });
+  const scaleMat = new THREE.MeshStandardMaterial({ color: 0x3b6ea8, roughness: 0.4, metalness: 0.4 });
 
   for (let i = 0; i < 4; i++) {
     const geo = new THREE.BoxGeometry(0.05, 0.05, 0.05);
@@ -36,10 +36,13 @@ export function createEnvironment(scene: THREE.Scene) {
 
   // Boundary walls (transparent)
   const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x444466,
+    color: 0x3b6ea8,
+    emissive: 0x102447,
+    emissiveIntensity: 0.35,
     transparent: true,
-    opacity: 0.15,
+    opacity: 0.1,
     side: THREE.DoubleSide,
+    depthWrite: false,
   });
 
   const wallSize = 5;

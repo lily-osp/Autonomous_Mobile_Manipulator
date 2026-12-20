@@ -3,8 +3,8 @@
 import * as THREE from 'three';
 import type { Waypoint3D } from '../types/twin';
 
-const PATH_COLOR = 0x78a9ff;
-const PATH_ACTIVE_COLOR = 0x42be65;
+const PATH_COLOR = 0x4da3ff;
+const PATH_ACTIVE_COLOR = 0x3ddc97;
 const WAYPOINT_SIZE = 0.03;
 const ARROW_SIZE = 0.015;
 

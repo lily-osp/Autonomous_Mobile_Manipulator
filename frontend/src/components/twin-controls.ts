@@ -37,16 +37,16 @@ export function initTwinControls(parent: HTMLElement) {
   containerEl.className = 'twin-controls';
   containerEl.innerHTML = `
     <div class="twin-control-section">
-      <h4>Gripper</h4>
+      <h4><span class="sec-ico">◈</span> Gripper</h4>
       <button class="twin-btn" id="gripper-toggle">Open / Close</button>
     </div>
     <div class="twin-control-section">
-      <h4>Camera Tilt</h4>
+      <h4><span class="sec-ico">◎</span> Camera Tilt</h4>
       <input type="range" id="tilt-slider" min="0" max="145" value="45" class="twin-slider" />
       <span class="twin-slider-value" id="tilt-value">45°</span>
     </div>
     <div class="twin-control-section">
-      <h4>Lifter</h4>
+      <h4><span class="sec-ico">⇅</span> Lifter</h4>
       <div class="lifter-labels"><span>DOWN</span><span>UP</span></div>
       <input type="range" id="lifter-slider" min="0" max="100" value="50" class="twin-slider" />
       <span class="twin-slider-value" id="lifter-value">50%</span>
@@ -60,7 +60,7 @@ export function initTwinControls(parent: HTMLElement) {
       </div>
     </div>
     <div class="twin-control-section">
-      <h4>Waypoint Path</h4>
+      <h4><span class="sec-ico">⌁</span> Path &amp; Patterns</h4>
       <select id="path-selector" class="input input--sm" style="width:100%;margin-bottom:6px">
         <option value="">No path loaded</option>
       </select>
@@ -79,7 +79,7 @@ export function initTwinControls(parent: HTMLElement) {
       <button class="twin-btn" id="clear-path" style="width:100%">Clear Path</button>
     </div>
     <div class="twin-control-section">
-      <h4>Simulation</h4>
+      <h4><span class="sec-ico">▲</span> Map / Simulation</h4>
       <select id="sim-preset" class="input input--sm" style="width:100%;margin-bottom:8px">
         <option value="">Select scenario...</option>
       </select>
@@ -96,7 +96,7 @@ export function initTwinControls(parent: HTMLElement) {
       <button class="twin-btn" id="toggle-map-btn" style="width:100%;margin-top:8px">Show 2D Map</button>
     </div>
     <div class="twin-control-section">
-      <h4>Recording</h4>
+      <h4><span class="sec-ico">●</span> Recording</h4>
       <div style="display:flex;gap:4px;margin-bottom:8px">
         <button class="twin-btn" id="rec-start" style="flex:1">Record</button>
         <button class="twin-btn" id="rec-stop" style="flex:1" disabled>Stop</button>
@@ -106,7 +106,7 @@ export function initTwinControls(parent: HTMLElement) {
       </div>
     </div>
     <div class="twin-control-section">
-      <h4>Playback</h4>
+      <h4><span class="sec-ico">▶</span> Playback</h4>
       <select id="playback-selector" class="input input--sm" style="width:100%;margin-bottom:8px">
         <option value="">No recording loaded</option>
       </select>
@@ -126,17 +126,17 @@ export function initTwinControls(parent: HTMLElement) {
       </div>
     </div>
     <div class="twin-control-section">
-      <h4>Movement</h4>
+      <h4><span class="sec-ico">✥</span> Movement</h4>
       <div class="twin-movement-grid">
-        <button class="twin-btn move-btn" data-cmd="f">Forward</button>
-        <button class="twin-btn move-btn" data-cmd="b">Back</button>
-        <button class="twin-btn move-btn" data-cmd="q">Forward-L</button>
-        <button class="twin-btn move-btn" data-cmd="e">Forward-R</button>
-        <button class="twin-btn move-btn" data-cmd="z">Back-L</button>
-        <button class="twin-btn move-btn" data-cmd="x">Back-R</button>
-        <button class="twin-btn move-btn" data-cmd="t">Turn L</button>
-        <button class="twin-btn move-btn" data-cmd="y">Turn R</button>
-        <button class="twin-btn move-btn stop-btn" data-cmd="s">Stop</button>
+        <button class="twin-btn move-btn" data-cmd="q" title="Forward-left">↖</button>
+        <button class="twin-btn move-btn" data-cmd="f" title="Forward">↑<span>Forward</span></button>
+        <button class="twin-btn move-btn" data-cmd="e" title="Forward-right">↗</button>
+        <button class="twin-btn move-btn" data-cmd="t" title="Turn left">⟲<span>Turn L</span></button>
+        <button class="twin-btn move-btn stop-btn" data-cmd="s" title="Stop">■<span>Stop</span></button>
+        <button class="twin-btn move-btn" data-cmd="y" title="Turn right"><span>Turn R</span>⟳</button>
+        <button class="twin-btn move-btn" data-cmd="z" title="Back-left">↙</button>
+        <button class="twin-btn move-btn" data-cmd="b" title="Back">↓<span>Back</span></button>
+        <button class="twin-btn move-btn" data-cmd="x" title="Back-right">↘</button>
       </div>
     </div>
     <div class="twin-control-section">

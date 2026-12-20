@@ -7,7 +7,7 @@ import { initManipulator, destroyManipulator } from './components/manipulator';
 import { initAutomations, destroyAutomations } from './components/automations';
 import { renderAiControl, destroyAiControl } from './components/ai-control';
 import { destroyMap } from './components/map-view';
-import { initDigitalTwin, destroyDigitalTwin, getSimulationMode, stopPathFollowing, stopSimulationRobot } from './components/digital-twin';
+import { initDigitalTwin, destroyDigitalTwin, getSimulationMode, stopPathFollowing, stopSimulationRobot, setTwinCameraView, setTwinCameraFollow } from './components/digital-twin';
 import { initTwinHud, destroyTwinHud } from './components/twin-hud';
 import { initTwinControls, destroyTwinControls } from './components/twin-controls';
 import { initSystem, destroySystem } from './components/system';
@@ -44,18 +44,38 @@ let activeTab: Tab = 'dashboard';
 function initTwinTab(el: HTMLElement) {
   el.innerHTML = `
     <div class="twin-layout">
-      <div class="twin-viewport" id="twin-viewport"></div>
+      <div class="twin-viewport" id="twin-viewport">
+        <div class="twin-viewport-actions">
+          <button class="twin-view-btn active" id="twin-view-follow" title="Follow robot">◎</button>
+          <button class="twin-view-btn" id="twin-view-top" title="Top-down view">▦</button>
+          <button class="twin-view-btn" id="twin-view-reset" title="Reset camera">↺</button>
+        </div>
+        <div class="twin-viewport-hint">
+          ✦ Drag orbit &nbsp;·&nbsp; scroll zoom &nbsp;·&nbsp; click floor to plan RRT*
+        </div>
+      </div>
       <div class="twin-sidebar" id="twin-sidebar"></div>
     </div>
     <div class="twin-map-panel" id="twin-map-panel" style="display:none"></div>
   `;
   const viewport = document.getElementById('twin-viewport');
   const sidebar = document.getElementById('twin-sidebar');
-  if (viewport) initDigitalTwin(viewport);
+  if (viewport) {
+    initDigitalTwin(viewport);
+    initTwinHud(viewport);
+  }
   if (sidebar) {
-    initTwinHud(sidebar);
     initTwinControls(sidebar);
   }
+  document.getElementById('twin-view-top')?.addEventListener('click', () => setTwinCameraView('top'));
+  document.getElementById('twin-view-reset')?.addEventListener('click', () => setTwinCameraView('perspective'));
+  let follow = true;
+  const followBtn = document.getElementById('twin-view-follow');
+  followBtn?.addEventListener('click', () => {
+    follow = !follow;
+    followBtn.classList.toggle('active', follow);
+    setTwinCameraFollow(follow);
+  });
 }
 
 function destroyTwinTab() {
