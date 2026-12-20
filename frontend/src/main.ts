@@ -102,6 +102,12 @@ if (defaultPanel) {
   initFns[activeTab](defaultPanel);
 }
 
+// Deep link: /#twin opens the Digital Twin directly.
+const hashTab = location.hash.replace(/^#/, '') as Tab;
+if (TABS.includes(hashTab) && hashTab !== activeTab) {
+  switchTab(hashTab);
+}
+
 // Sensor stream feeds the twin HUD/sensor state in real mode. Local client
 // simulation owns its own sensor state.
 socket.onSensorData((data) => {

@@ -185,6 +185,35 @@ test('safety regressions: E-stop, hardware-free local sim, firmware line polarit
   assert.ok(/line_left: v > threshold|const on = v > threshold/.test(model));
 });
 
+test('every preset has a collision-free example path', () => {
+  const { PRESETS, EXAMPLE_PATHS, scenarioToObstacles } = engine('scenario.ts');
+  const { collidesAt, segmentCollides, ARENA_HALF_SIZE } = engine('collision.ts');
+  assert.ok(PRESETS.length >= 8);
+  for (const preset of PRESETS) {
+    const obstacles = scenarioToObstacles(preset.scenario);
+    const start = preset.scenario.robotStart;
+    assert.equal(collidesAt(start.x, start.y, obstacles, 230), false, `${preset.name} start collides`);
+    const paths = EXAMPLE_PATHS.filter((p) => p.scenarioName === preset.name);
+    assert.ok(paths.length >= 1, `${preset.name} has no example path`);
+    for (const example of paths) {
+      assert.ok(example.waypoints.length >= 2, example.name);
+      let prev = null;
+      example.waypoints.forEach((w, i) => {
+        const x = w.x * 1000;
+        const y = w.y * 1000;
+        assert.ok(Math.abs(x) <= ARENA_HALF_SIZE - 230 && Math.abs(y) <= ARENA_HALF_SIZE - 230,
+          `${example.name} wp${i} outside arena`);
+        assert.equal(collidesAt(x, y, obstacles, 230), false, `${example.name} wp${i} collides`);
+        if (prev) {
+          assert.equal(segmentCollides(prev.x * 1000, prev.y * 1000, x, y, obstacles, 230), false,
+            `${example.name} segment ${i - 1}->${i} collides`);
+        }
+        prev = w;
+      });
+    }
+  }
+});
+
 test('playback holds current frame until its timestamp is reached', () => {
   const { PlaybackEngine } = engine('playback.ts');
   const sensors = {

@@ -1,9 +1,9 @@
 // Control panel — joint sliders, gripper toggle, mode selector, emergency stop
 
 import { getTwinState, updateTwinState } from '../state/twin-state';
-import { emergencyStop, sendMovementCommand, fetchPaths, createPath, addWaypointsToPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
+import { emergencyStop, sendMovementCommand, fetchPaths, createPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
 import { EXAMPLE_PATHS, type ExamplePath } from '../engine/scenario';
-import { loadWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult } from './digital-twin';
+import { loadWaypointPath, loadLocalWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, startLocalPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult } from './digital-twin';
 import { renderMap, destroyMap } from './map-view';
 import { loadAllRecordings, type Recording } from '../engine/recording';
 
@@ -14,28 +14,21 @@ let followUiInterval: ReturnType<typeof setInterval> | null = null;
 let rrtUiInterval: ReturnType<typeof setInterval> | null = null;
 let wpRecording = false;
 let wpRecInterval: ReturnType<typeof setInterval> | null = null;
+let activeScenario: string | null = 'Empty Room';
+let selectedExample: ExamplePath | null = null;
 
 function isSim(): boolean {
   return getSimulationMode() === 'simulation';
 }
 
-async function createExamplePathIfMissing(example: ExamplePath): Promise<number | null> {
-  try {
-    const existing = await fetchPaths();
-    const found = existing.paths?.find((p) => p.name === example.name);
-    if (found) return found.id;
-    const res = await createPath(example.name, 'Example path for ' + example.scenarioName);
-    if (!res.success || !res.path_id) return null;
-    try {
-      await addWaypointsToPath(res.path_id, example.waypoints);
-    } finally {
-      await apiStopRecording().catch(() => {});
-    }
-    return res.path_id;
-  } catch {
-    await apiStopRecording().catch(() => {});
-    return null;
-  }
+function localValue(example: ExamplePath): string {
+  return `local:${EXAMPLE_PATHS.indexOf(example)}`;
+}
+
+function exampleFromValue(value: string): ExamplePath | null {
+  if (!value.startsWith('local:')) return null;
+  const idx = parseInt(value.slice(6), 10);
+  return Number.isInteger(idx) && idx >= 0 && idx < EXAMPLE_PATHS.length ? EXAMPLE_PATHS[idx] : null;
 }
 
 export function initTwinControls(parent: HTMLElement) {
@@ -82,7 +75,7 @@ export function initTwinControls(parent: HTMLElement) {
         <button class="twin-btn twin-btn--go" id="follow-path-btn" style="flex:1" disabled>Follow Path</button>
         <button class="twin-btn" id="stop-follow-btn" style="flex:1" disabled>Stop</button>
       </div>
-      <button class="twin-btn" id="load-example-paths" style="width:100%;margin-bottom:4px">Load Example Paths</button>
+      <button class="twin-btn" id="load-example-paths" style="width:100%;margin-bottom:4px">Refresh Example Paths</button>
       <button class="twin-btn" id="clear-path" style="width:100%">Clear Path</button>
     </div>
     <div class="twin-control-section">
@@ -217,33 +210,52 @@ export function initTwinControls(parent: HTMLElement) {
   let wpRecCount = 0;
 
   function refreshPathList() {
+    const currentVal = pathSelector.value;
+    pathSelector.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select path to display';
+    pathSelector.appendChild(placeholder);
+
+    // Built-in examples grouped by scenario (no backend/DB required).
+    const scenarios: string[] = [];
+    EXAMPLE_PATHS.forEach((p) => { if (!scenarios.includes(p.scenarioName)) scenarios.push(p.scenarioName); });
+    scenarios.forEach((scenarioName) => {
+      const group = document.createElement('optgroup');
+      group.label = `Example: ${scenarioName}`;
+      EXAMPLE_PATHS.filter((p) => p.scenarioName === scenarioName).forEach((example) => {
+        const option = document.createElement('option');
+        option.value = localValue(example);
+        option.textContent = `${example.name} (${example.waypoints.length} wp) — ${example.description}`;
+        group.appendChild(option);
+      });
+      pathSelector.appendChild(group);
+    });
+
+    // Saved paths from the backend, when available.
     fetchPaths().then((data) => {
-      if (!data.paths) return;
-      const currentVal = pathSelector.value;
-      pathSelector.innerHTML = '';
-      const d = document.createElement('option'); d.value = ''; d.textContent = 'Select path to display';
-      pathSelector.appendChild(d);
+      if (!data.paths || data.paths.length === 0) return;
+      const group = document.createElement('optgroup');
+      group.label = 'Saved Paths (database)';
       data.paths.forEach((path) => {
         const option = document.createElement('option');
         option.value = String(path.id);
         option.textContent = `${path.name} (${path.waypoint_count} pts)`;
-        pathSelector.appendChild(option);
+        group.appendChild(option);
       });
-      if (currentVal) pathSelector.value = currentVal;
+      pathSelector.appendChild(group);
     }).catch(() => {});
+
+    if (currentVal) pathSelector.value = currentVal;
   }
 
-  async function loadExamplePaths() {
-    let count = 0;
-    for (const example of EXAMPLE_PATHS) {
-      const id = await createExamplePathIfMissing(example);
-      if (id !== null) count++;
-    }
+  function refreshExamplesInfo() {
+    const scenarioCount = new Set(EXAMPLE_PATHS.map((p) => p.scenarioName)).size;
     refreshPathList();
-    alert(`Loaded ${count} example path(s)`);
+    alert(`${EXAMPLE_PATHS.length} built-in paths across ${scenarioCount} maps/patterns are ready in the dropdown.`);
   }
 
-  loadExamplesBtn.addEventListener('click', loadExamplePaths);
+  loadExamplesBtn.addEventListener('click', refreshExamplesInfo);
 
   refreshPathList();
 
@@ -290,15 +302,31 @@ export function initTwinControls(parent: HTMLElement) {
   });
 
   pathSelector.addEventListener('change', () => {
-    const pathId = parseInt(pathSelector.value);
+    const example = exampleFromValue(pathSelector.value);
+    if (example) {
+      selectedExample = example;
+      ensureScenario(example.scenarioName);
+      loadLocalWaypointPath(example.waypoints);
+      stopFollowBtn.disabled = true;
+      followBtn.disabled = !isSim();
+      return;
+    }
+    selectedExample = null;
+    const pathId = parseInt(pathSelector.value, 10);
     if (!isNaN(pathId)) {
       loadWaypointPath(pathId);
+      stopFollowBtn.disabled = true;
+      followBtn.disabled = !isSim();
     }
   });
 
   clearPathBtn.addEventListener('click', () => {
+    selectedExample = null;
     pathSelector.value = '';
+    stopPathFollowing();
     clearWaypointPath();
+    followBtn.disabled = true;
+    stopFollowBtn.disabled = true;
   });
 
   // Follow path
@@ -306,12 +334,25 @@ export function initTwinControls(parent: HTMLElement) {
   const stopFollowBtn = containerEl.querySelector('#stop-follow-btn') as HTMLButtonElement;
 
   followBtn.addEventListener('click', async () => {
-    const pathId = parseInt(pathSelector.value, 10);
-    if (isNaN(pathId)) return;
     if (!isSim()) {
       alert('Start simulation first');
       return;
     }
+    const example = exampleFromValue(pathSelector.value);
+    if (example) {
+      selectedExample = example;
+      ensureScenario(example.scenarioName);
+      followBtn.disabled = true;
+      stopFollowBtn.disabled = false;
+      const ok = startLocalPathFollowing(example.waypoints);
+      if (!ok) {
+        followBtn.disabled = false;
+        stopFollowBtn.disabled = true;
+      }
+      return;
+    }
+    const pathId = parseInt(pathSelector.value, 10);
+    if (isNaN(pathId)) return;
     followBtn.disabled = true;
     stopFollowBtn.disabled = false;
     const ok = await startPathFollowing(pathId);
@@ -344,6 +385,20 @@ export function initTwinControls(parent: HTMLElement) {
   const simStopBtn = containerEl.querySelector('#sim-stop') as HTMLButtonElement;
   const simModeLabel = containerEl.querySelector('#sim-mode-label') as HTMLElement;
 
+  function updateModeUi(sim: boolean) {
+    simModeLabel.textContent = sim ? 'SIMULATION' : 'REAL';
+    simModeLabel.style.color = sim ? 'var(--cds-support-warning)' : 'var(--cds-text-placeholder)';
+  }
+
+  function ensureScenario(scenarioName: string) {
+    if (!isSim() || activeScenario !== scenarioName) {
+      startSimulation(scenarioName);
+      activeScenario = scenarioName;
+      updateModeUi(true);
+    }
+    if (simPreset.value !== scenarioName) simPreset.value = scenarioName;
+  }
+
   // Load simulation presets
   const presets = getSimulationPresets();
   presets.forEach((p) => {
@@ -352,35 +407,43 @@ export function initTwinControls(parent: HTMLElement) {
     option.textContent = `${p.name} — ${p.description}`;
     simPreset.appendChild(option);
   });
+  if (presets.some((p) => p.name === 'Empty Room')) {
+    simPreset.value = 'Empty Room';
+  }
 
-  simStartBtn.addEventListener('click', async () => {
-    const presetName = simPreset.value || undefined;
+  simStartBtn.addEventListener('click', () => {
+    const presetName = simPreset.value || 'Empty Room';
+    activeScenario = presetName;
     startSimulation(presetName);
-    simModeLabel.textContent = 'SIMULATION';
-    simModeLabel.style.color = 'var(--cds-support-warning)';
+    updateModeUi(true);
 
-    // Seed a matching example waypoint path if available (idempotent).
-    if (presetName) {
-      const example = EXAMPLE_PATHS.find((p) => p.scenarioName === presetName);
-      if (example) {
-        const pathId = await createExamplePathIfMissing(example);
-        if (pathId !== null) {
-          refreshPathList();
-          pathSelector.value = String(pathId);
-          loadWaypointPath(pathId);
-        }
-      }
+    const example = EXAMPLE_PATHS.find((p) => p.scenarioName === presetName);
+    if (example) {
+      selectedExample = example;
+      pathSelector.value = localValue(example);
+      loadLocalWaypointPath(example.waypoints);
+      const ok = startLocalPathFollowing(example.waypoints);
+      followBtn.disabled = ok;
+      stopFollowBtn.disabled = !ok;
+    } else {
+      selectedExample = null;
+      pathSelector.value = '';
+      clearWaypointPath();
+      followBtn.disabled = true;
+      stopFollowBtn.disabled = true;
     }
   });
 
   simStopBtn.addEventListener('click', () => {
     stopSimulation();
-    simModeLabel.textContent = 'REAL';
-    simModeLabel.style.color = 'var(--cds-text-placeholder)';
+    activeScenario = null;
+    updateModeUi(false);
     rrtStatusEl.style.display = 'none';
+    followBtn.disabled = true;
+    stopFollowBtn.disabled = true;
   });
 
-  // RRT status display
+  // RRT / follow status display
   const rrtStatusEl = containerEl.querySelector('#rrt-status') as HTMLElement;
   const rrtInfoEl = containerEl.querySelector('#rrt-info') as HTMLElement;
 
@@ -390,10 +453,14 @@ export function initTwinControls(parent: HTMLElement) {
       return;
     }
     rrtStatusEl.style.display = '';
+    const follow = getFollowStatus();
     const result = getRRTResult();
     if (result) {
-      const follow = getFollowStatus();
       rrtInfoEl.textContent = `${result.path.length} wp | tree ${result.tree.length} | ${result.reached ? 'reached' : 'partial'} | following ${follow.index}/${follow.total}`;
+    } else if (follow.total > 0) {
+      rrtInfoEl.textContent = follow.active
+        ? `${selectedExample?.name ?? 'Path'}: following ${follow.index}/${follow.total}`
+        : `${selectedExample?.name ?? 'Path'}: ${follow.total} waypoints ready`;
     } else {
       rrtInfoEl.textContent = 'Click 3D scene to set goal';
     }
@@ -636,10 +703,18 @@ export function initTwinControls(parent: HTMLElement) {
     }
   });
 
-  // Sync mode label with actual state (initDigitalTwin auto-starts simulation)
-  if (getSimulationMode() === 'simulation') {
-    simModeLabel.textContent = 'SIMULATION';
-    simModeLabel.style.color = 'var(--cds-support-warning)';
+  // Sync mode label and preselect the default arena + example path.
+  if (isSim()) {
+    activeScenario = 'Empty Room';
+    updateModeUi(true);
+    const firstExample = EXAMPLE_PATHS.find((p) => p.scenarioName === 'Empty Room');
+    if (firstExample) {
+      selectedExample = firstExample;
+      pathSelector.value = localValue(firstExample);
+      loadLocalWaypointPath(firstExample.waypoints);
+      followBtn.disabled = false;
+      stopFollowBtn.disabled = true;
+    }
   }
 }
 

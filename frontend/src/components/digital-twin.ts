@@ -203,7 +203,7 @@ export function initDigitalTwin(container: HTMLElement) {
   });
 
   // Auto-start simulation so the twin is immediately drivable.
-  startSimulation();
+  startSimulation('Empty Room');
 }
 
 export function destroyDigitalTwin() {
@@ -383,6 +383,31 @@ export function clearWaypointPath() {
     scene.scene.remove(currentPathGroup);
     currentPathGroup = null;
   }
+}
+
+/** Render a built-in example path (waypoints in metres). */
+export function loadLocalWaypointPath(waypoints: Array<{ x: number; y: number; heading?: number }>) {
+  if (!scene || waypoints.length === 0) return;
+  clearWaypointPath();
+  const wps = waypoints.map((w, i) => ({
+    x: w.x, y: w.y, z: 0,
+    heading: w.heading ?? 0,
+    order: i,
+  }));
+  currentPathGroup = createPathLine(wps);
+  scene.scene.add(currentPathGroup);
+}
+
+/** Follow a built-in example path (waypoints in metres) in local simulation. */
+export function startLocalPathFollowing(waypoints: Array<{ x: number; y: number }>): boolean {
+  if (simMode !== 'simulation' || waypoints.length < 2) return false;
+  followWaypoints = waypoints.map((w) => ({ x: w.x * 1000, y: w.y * 1000 }));
+  followIndex = 0;
+  followActive = true;
+  stuckFrameCount = 0;
+  lastFollowPos = { x: simPos.x, y: simPos.y };
+  clearRRTVisualization();
+  return true;
 }
 
 export function showReplayMarker(x: number, y: number, heading: number) {
@@ -622,6 +647,10 @@ export function startSimulation(presetName?: string) {
   simMode = 'simulation';
   stopRealPolling();
   const gen = ++simGeneration;
+  followActive = false;
+  followWaypoints = [];
+  followIndex = 0;
+  stuckFrameCount = 0;
 
   let scenario: Scenario | null = null;
   if (presetName) {
@@ -671,6 +700,7 @@ export function startSimulation(presetName?: string) {
     vx: 0, vy: 0, omega: 0,
   });
   simPos = { x: start.x, y: start.y, heading: start.heading };
+  lastFollowPos = { x: start.x, y: start.y };
   rrtObstacles = [...baseObstacles, ...mapObstacles];
   clearRRTVisualization();
   updateTwinState({
@@ -959,7 +989,7 @@ function followStep(_dt: number) {
   physicsEngine.command(result.vx, result.vy, Math.sign(headingDelta) * Math.min(50, Math.abs(headingDelta) * 1.5));
 }
 
-const MAX_SPEED = 300;      // mm/s
+const MAX_SPEED = 450;      // mm/s
 const MAX_ROT_SPEED = 150;  // deg/s
 
 // ── RRT* Path Planning ────────────────────────────────────────────────────
@@ -1005,7 +1035,8 @@ export function planRRTPath(goalX: number, goalY: number): RRTResult | null {
 }
 
 function drawRRTVisualization(result: RRTResult) {
-  clearRRTVisualization();
+  clearRRTTree();
+  rrtResult = result;
   if (!scene || result.tree.length === 0) return;
 
   rrtTreeGroup = new THREE.Group();
@@ -1047,7 +1078,7 @@ function drawRRTVisualization(result: RRTResult) {
   scene.scene.add(rrtTreeGroup);
 }
 
-function clearRRTVisualization() {
+function clearRRTTree() {
   if (rrtTreeGroup && scene) {
     scene.scene.remove(rrtTreeGroup);
     rrtTreeGroup.traverse((child: THREE.Object3D) => {
@@ -1060,8 +1091,12 @@ function clearRRTVisualization() {
     });
     rrtTreeGroup = null;
   }
-  rrtResult = null;
   rrtPathMesh = null;
+}
+
+function clearRRTVisualization() {
+  clearRRTTree();
+  rrtResult = null;
 }
 
 export function getRRTObstacles(): Obstacle[] { return rrtObstacles; }

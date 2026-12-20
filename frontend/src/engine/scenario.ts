@@ -1,4 +1,4 @@
-// Scenario runner — save/load/preview scenarios, competition presets
+// Scenario runner — save/load/preview scenarios, competition presets and patterns
 
 import * as THREE from 'three';
 import type { Obstacle } from '../types/twin';
@@ -31,151 +31,128 @@ export interface ScenarioPreset {
   scenario: Scenario;
 }
 
-// Competition layout presets
+type Waypoint2D = { x: number; y: number; heading: number };
+
+function scenario(
+  name: string,
+  description: string,
+  start: { x: number; y: number; heading?: number },
+  objects: ScenarioObject[]
+): ScenarioPreset {
+  return {
+    name,
+    description,
+    scenario: {
+      name,
+      description,
+      floorSize: 10000,
+      robotStart: { x: start.x, y: start.y, heading: start.heading ?? 0, vx: 0, vy: 0, omega: 0 },
+      objects,
+      createdAt: new Date().toISOString(),
+    },
+  };
+}
+
+const box = (
+  id: string,
+  x: number,
+  y: number,
+  width: number,
+  depth: number,
+  color: number,
+  height = 300,
+  obstacleType: 'box' | 'cylinder' = 'box'
+): ScenarioObject => ({ id, type: 'obstacle', x, y, width, height, depth, obstacleType, color });
+
+const target = (
+  id: string,
+  x: number,
+  y: number,
+  width: number,
+  depth: number,
+  color: number,
+  height = 150
+): ScenarioObject => ({ id, type: 'target', x, y, width, height, depth, obstacleType: 'cylinder', color });
+
 export const PRESETS: ScenarioPreset[] = [
-  {
-    name: 'Empty Room',
-    description: '10x10m open area, no obstacles — free driving',
-    scenario: {
-      name: 'Empty Room',
-      description: 'Empty 10x10m room with robot at center',
-      floorSize: 10000,
-      robotStart: { x: 0, y: 0, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [],
-      createdAt: new Date().toISOString(),
-    },
-  },
-  {
-    name: 'Waypoint Circuit',
-    description: 'Obstacle course — navigate around barriers in sequence',
-    scenario: {
-      name: 'Waypoint Circuit',
-      description: 'Practice waypoint navigation around barriers',
-      floorSize: 10000,
-      robotStart: { x: -3500, y: -3500, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [
-        { id: 'barrier_1', type: 'obstacle', x: 0, y: 0, width: 300, height: 200, depth: 3000, obstacleType: 'box', color: 0xcc4444 },
-        { id: 'barrier_2', type: 'obstacle', x: -2500, y: 2000, width: 3000, height: 200, depth: 300, obstacleType: 'box', color: 0x44cc44 },
-        { id: 'barrier_3', type: 'obstacle', x: 2500, y: -2000, width: 3000, height: 200, depth: 300, obstacleType: 'box', color: 0x4444cc },
-      ],
-      createdAt: new Date().toISOString(),
-    },
-  },
-  {
-    name: 'Warehouse',
-    description: '3 shelf aisles with narrow passages — practice precision driving',
-    scenario: {
-      name: 'Warehouse',
-      description: 'Simulated warehouse with shelf aisles',
-      floorSize: 10000,
-      robotStart: { x: -4000, y: 0, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [
-        ...Array.from({ length: 3 }, (_, i) => ({
-          id: `shelf_${i}_left`,
-          type: 'obstacle' as const,
-          x: -2000,
-          y: -2000 + i * 2000,
-          width: 1500,
-          height: 200,
-          depth: 300,
-          obstacleType: 'box' as const,
-          color: 0x8b4513,
-        })),
-        ...Array.from({ length: 3 }, (_, i) => ({
-          id: `shelf_${i}_right`,
-          type: 'obstacle' as const,
-          x: 2000,
-          y: -2000 + i * 2000,
-          width: 1500,
-          height: 200,
-          depth: 300,
-          obstacleType: 'box' as const,
-          color: 0x8b4513,
-        })),
-      ],
-      createdAt: new Date().toISOString(),
-    },
-  },
-  {
-    name: 'Pick and Place',
-    description: 'Table + manipulation targets for arm practice',
-    scenario: {
-      name: 'Pick and Place',
-      description: 'Objects on a table for pick-and-place tasks',
-      floorSize: 10000,
-      robotStart: { x: 0, y: -2000, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [
-        {
-          id: 'table',
-          type: 'obstacle',
-          x: 0,
-          y: 1500,
-          width: 2000,
-          height: 500,
-          depth: 50,
-          obstacleType: 'box',
-          color: 0x654321,
-        },
-        {
-          id: 'cup_1',
-          type: 'target',
-          x: -400,
-          y: 1500,
-          width: 80,
-          height: 80,
-          depth: 100,
-          obstacleType: 'cylinder',
-          color: 0xff4444,
-        },
-        {
-          id: 'cup_2',
-          type: 'target',
-          x: 200,
-          y: 1300,
-          width: 80,
-          height: 80,
-          depth: 100,
-          obstacleType: 'cylinder',
-          color: 0x4444ff,
-        },
-      ],
-      createdAt: new Date().toISOString(),
-    },
-  },
-  {
-    name: 'Maze',
-    description: 'Wall maze with narrow corridors — test pathfinding',
-    scenario: {
-      name: 'Maze',
-      description: 'Simple maze with walls',
-      floorSize: 10000,
-      robotStart: { x: -4000, y: -4000, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [
-        { id: 'wall_1', type: 'obstacle', x: -2000, y: -1000, width: 4000, height: 100, depth: 300, obstacleType: 'box', color: 0x555555 },
-        { id: 'wall_2', type: 'obstacle', x: 2000, y: 1000, width: 4000, height: 100, depth: 300, obstacleType: 'box', color: 0x555555 },
-        { id: 'wall_3', type: 'obstacle', x: 0, y: 3000, width: 100, height: 4000, depth: 300, obstacleType: 'box', color: 0x555555 },
-      ],
-      createdAt: new Date().toISOString(),
-    },
-  },
-  {
-    name: 'Obstacle Course',
-    description: 'Random obstacles — test collision avoidance',
-    scenario: {
-      name: 'Obstacle Course',
-      description: 'Scattered obstacles for collision avoidance testing',
-      floorSize: 10000,
-      robotStart: { x: -4000, y: -4000, heading: 0, vx: 0, vy: 0, omega: 0 },
-      objects: [
-        { id: 'obs_1', type: 'obstacle', x: -2000, y: -2000, width: 400, height: 200, depth: 400, obstacleType: 'box', color: 0xcc6633 },
-        { id: 'obs_2', type: 'obstacle', x: 1500, y: -1000, width: 500, height: 200, depth: 500, obstacleType: 'box', color: 0x33cc66 },
-        { id: 'obs_3', type: 'obstacle', x: -1000, y: 2000, width: 300, height: 200, depth: 300, obstacleType: 'box', color: 0x6633cc },
-        { id: 'obs_4', type: 'obstacle', x: 3000, y: 1500, width: 600, height: 200, depth: 600, obstacleType: 'box', color: 0xcc3366 },
-        { id: 'obs_5', type: 'obstacle', x: 0, y: -3000, width: 2000, height: 100, depth: 200, obstacleType: 'box', color: 0x66cc33 },
-      ],
-      createdAt: new Date().toISOString(),
-    },
-  },
+  scenario('Empty Room', 'Open 10x10m arena for free driving and patterns', { x: 0, y: 0 }, []),
+  scenario(
+    'Waypoint Circuit',
+    'Barrier circuit — navigate around three long walls',
+    { x: -3500, y: -3500 },
+    [
+      box('barrier_1', 0, 0, 300, 3000, 0xcc4444, 200),
+      box('barrier_2', -2500, 2000, 3000, 300, 0x44cc44, 200),
+      box('barrier_3', 2500, -2000, 3000, 300, 0x4444cc, 200),
+    ]
+  ),
+  scenario(
+    'Warehouse',
+    'Two shelf rows with a central aisle and side passages',
+    { x: -4000, y: 0 },
+    [
+      ...Array.from({ length: 3 }, (_, i) => box(`shelf_${i}_left`, -2000, -2000 + i * 2000, 1500, 300, 0x8b4513, 500)),
+      ...Array.from({ length: 3 }, (_, i) => box(`shelf_${i}_right`, 2000, -2000 + i * 2000, 1500, 300, 0x8b4513, 500)),
+    ]
+  ),
+  scenario(
+    'Pick and Place',
+    'Table with cups — approach, sweep and return to staging',
+    { x: 0, y: -2000 },
+    [
+      box('table', 0, 1500, 2000, 50, 0x654321, 500),
+      target('cup_1', -400, 1500, 80, 100, 0xff4444, 120),
+      target('cup_2', 200, 1300, 80, 100, 0x4444ff, 120),
+    ]
+  ),
+  scenario(
+    'Maze',
+    'Four-wall labyrinth — thread the corridors from start to exit',
+    { x: -4000, y: -4000 },
+    [
+      box('wall_1', -2000, -2000, 4000, 250, 0x555555, 400),
+      box('wall_2', 2000, -500, 4000, 250, 0x555555, 400),
+      box('wall_3', -500, 2000, 250, 2000, 0x555555, 400),
+      box('wall_4', 2500, 2000, 3000, 250, 0x555555, 400),
+      box('wall_5', 2000, -2500, 250, 2500, 0x555555, 400),
+    ]
+  ),
+  scenario(
+    'Obstacle Course',
+    'Scattered obstacles — practice slalom and dynamic avoidance',
+    { x: -4000, y: -4000 },
+    [
+      box('obs_1', -2000, -2000, 400, 400, 0xcc6633, 250),
+      box('obs_2', 1500, -1000, 500, 500, 0x33cc66, 250),
+      box('obs_3', -1000, 2000, 300, 300, 0x6633cc, 250),
+      box('obs_4', 3000, 1500, 600, 600, 0xcc3366, 250),
+      box('obs_5', 0, -3000, 2000, 200, 0x66cc33, 200),
+      box('pillar_1', 1200, 1200, 350, 350, 0xffaa00, 600, 'cylinder'),
+      box('pillar_2', -2600, 0, 300, 300, 0x00aaff, 600, 'cylinder'),
+    ]
+  ),
+  scenario(
+    'Room Patrol',
+    'Furniture islands — perimeter patrol loop',
+    { x: -4000, y: -4000 },
+    [
+      box('desk', -1500, 1000, 1200, 600, 0x8b5a2b, 450),
+      box('shelf', 2000, -1500, 400, 2000, 0x8b4513, 500),
+      box('crate', -2500, -2000, 600, 600, 0xb8860b, 300),
+      box('pillar', 1000, 2200, 350, 350, 0x777777, 800, 'cylinder'),
+    ]
+  ),
+  scenario(
+    'Docking Bay',
+    'U-shaped bay with central island — dock and return',
+    { x: -4000, y: 0 },
+    [
+      box('bay_top', 1500, 1800, 4000, 250, 0x4488cc, 400),
+      box('bay_bottom', 1500, -1800, 4000, 250, 0x4488cc, 400),
+      box('bay_back', 3500, 0, 250, 3850, 0x4488cc, 400),
+      box('bay_island', 1500, 0, 600, 600, 0xffaa00, 350),
+    ]
+  ),
 ];
 
 // LocalStorage key
@@ -233,92 +210,159 @@ export function scenarioToObstacleMeshes(
   return scenarioToObstacles(scenario).map(createMesh);
 }
 
-// --- Example waypoint paths for each scenario (coordinates in meters) ---
+// --- Example waypoint paths and patterns (coordinates in meters) ---
 
 export interface ExamplePath {
   scenarioName: string;
   name: string;
-  waypoints: Array<{ x: number; y: number; heading: number }>;
+  description: string;
+  waypoints: Waypoint2D[];
+}
+
+const wp = (x: number, y: number, heading = 0): Waypoint2D => ({ x, y, heading });
+
+function lemniscate(a = 2.6, b = 1.6, segments = 28): Waypoint2D[] {
+  const points: Waypoint2D[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = (i / segments) * Math.PI * 2;
+    const x = a * Math.sin(t);
+    const y = b * Math.sin(2 * t);
+    const prev = points[points.length - 1];
+    if (!prev || Math.hypot(prev.x - x, prev.y - y) > 0.15) points.push(wp(Number(x.toFixed(3)), Number(y.toFixed(3))));
+  }
+  return points;
+}
+
+function circlePath(radius = 2.2, segments = 28): Waypoint2D[] {
+  const points: Waypoint2D[] = [wp(0, 0)];
+  // Leave the centre, loop the circle, then return to centre.
+  for (let i = 0; i <= segments; i++) {
+    const t = (i / segments) * Math.PI * 2;
+    const x = Math.cos(t) * radius;
+    const y = Math.sin(t) * radius;
+    const prev = points[points.length - 1];
+    if (!prev || Math.hypot(prev.x - x, prev.y - y) > 0.15) points.push(wp(Number(x.toFixed(3)), Number(y.toFixed(3))));
+  }
+  points.push(wp(0, 0));
+  return points;
+}
+
+function spiralPath(): Waypoint2D[] {
+  const points: Waypoint2D[] = [wp(0, 0)];
+  const steps = 36;
+  for (let i = 1; i <= steps; i++) {
+    const t = (i / steps) * Math.PI * 4;
+    const r = 0.5 + (i / steps) * 3.8;
+    points.push(wp(Number((Math.cos(t) * r).toFixed(3)), Number((Math.sin(t) * r).toFixed(3))));
+  }
+  return points;
 }
 
 export const EXAMPLE_PATHS: ExamplePath[] = [
   {
+    scenarioName: 'Empty Room',
+    name: 'Figure Eight',
+    description: 'Lemniscate pattern crossing at the arena centre',
+    waypoints: lemniscate(),
+  },
+  {
+    scenarioName: 'Empty Room',
+    name: 'Circle Loop',
+    description: '2.2m radius loop with centre departure/return',
+    waypoints: circlePath(),
+  },
+  {
+    scenarioName: 'Empty Room',
+    name: 'Square Patrol',
+    description: '4x4m square around the origin',
+    waypoints: [
+      wp(0, 0), wp(2, 0), wp(2, 2), wp(-2, 2), wp(-2, -2), wp(2, -2), wp(2, 0), wp(0, 0),
+    ],
+  },
+  {
+    scenarioName: 'Empty Room',
+    name: 'Spiral',
+    description: 'Outward spiral pattern',
+    waypoints: spiralPath(),
+  },
+  {
+    scenarioName: 'Empty Room',
+    name: 'Zigzag Sweep',
+    description: 'Lawnmower sweep across the arena',
+    waypoints: [
+      wp(0, 0), wp(-3, -2.5), wp(3, -2.5), wp(3, -1.0), wp(-3, -1.0), wp(-3, 0.5),
+      wp(3, 0.5), wp(3, 2.0), wp(-3, 2.0), wp(-3, 3.2), wp(3, 3.2), wp(0, 0),
+    ],
+  },
+  {
     scenarioName: 'Waypoint Circuit',
     name: 'Circuit Lap',
+    description: 'Full lap around the barrier course',
     waypoints: [
-      { x: -3.5, y: -3.5, heading: 0 },
-      { x: -2.0, y: -2.5, heading: 0 },
-      { x: 0.0, y: -2.5, heading: 90 },
-      { x: 2.0, y: -2.5, heading: 0 },
-      { x: 3.5, y: -2.5, heading: 90 },
-      { x: 3.5, y: 0.0, heading: 90 },
-      { x: 3.5, y: 2.5, heading: 90 },
-      { x: 2.0, y: 2.5, heading: 180 },
-      { x: 0.0, y: 2.5, heading: 180 },
-      { x: -2.0, y: 2.5, heading: 180 },
-      { x: -3.5, y: 2.5, heading: -90 },
-      { x: -3.5, y: 0.0, heading: -90 },
-      { x: -3.5, y: -3.5, heading: -90 },
+      wp(-3.5, -3.5), wp(-2.0, -2.5), wp(0.0, -2.5), wp(2.0, -2.5), wp(4.4, -2.5),
+      wp(4.4, 0.0), wp(4.4, 2.5), wp(2.0, 2.5), wp(0.0, 2.5), wp(-2.0, 2.5),
+      wp(-4.4, 2.5), wp(-4.4, 0.0), wp(-4.4, -2.5), wp(-3.5, -3.5),
     ],
   },
   {
     scenarioName: 'Warehouse',
     name: 'Aisle Run',
+    description: 'Thread side passages and the central aisle',
     waypoints: [
-      { x: -4.0, y: 0.0, heading: 0 },
-      { x: -1.0, y: 0.0, heading: 0 },
-      { x: -1.0, y: -2.5, heading: -90 },
-      { x: 1.0, y: -2.5, heading: 0 },
-      { x: 1.0, y: 0.0, heading: 90 },
-      { x: 1.0, y: 2.5, heading: 90 },
-      { x: -1.0, y: 2.5, heading: 180 },
-      { x: -1.0, y: 0.0, heading: 180 },
-      { x: -4.0, y: 0.0, heading: 180 },
+      wp(-4.0, 0.0), wp(-4.0, -1.0), wp(0.0, -1.0), wp(0.0, 1.0), wp(4.0, 1.0),
+      wp(4.0, 0.0), wp(4.0, -1.0), wp(0.0, -1.0), wp(0.0, 1.0), wp(-4.0, 1.0), wp(-4.0, 0.0),
     ],
   },
   {
-    scenarioName: 'Empty Room',
-    name: 'Figure Eight',
+    scenarioName: 'Pick and Place',
+    name: 'Table Sweep',
+    description: 'Approach the table, sweep the cups and return',
     waypoints: [
-      { x: 0.0, y: 0.0, heading: 0 },
-      { x: 3.0, y: 0.0, heading: 0 },
-      { x: 3.0, y: 3.0, heading: 90 },
-      { x: 0.0, y: 3.0, heading: 180 },
-      { x: -3.0, y: 3.0, heading: 180 },
-      { x: -3.0, y: 0.0, heading: -90 },
-      { x: -3.0, y: -3.0, heading: -90 },
-      { x: 0.0, y: -3.0, heading: 0 },
-      { x: 0.0, y: 0.0, heading: 0 },
-    ],
-  },
-  {
-    scenarioName: 'Obstacle Course',
-    name: 'Slalom',
-    waypoints: [
-      { x: -4.0, y: -4.0, heading: 0 },
-      { x: -2.5, y: -3.0, heading: 45 },
-      { x: -1.0, y: -2.5, heading: 0 },
-      { x: 1.5, y: -2.5, heading: 0 },
-      { x: 3.5, y: -1.0, heading: 90 },
-      { x: 3.5, y: 1.0, heading: 90 },
-      { x: 2.0, y: 2.5, heading: 135 },
-      { x: -1.5, y: 3.0, heading: 180 },
-      { x: -3.5, y: 1.5, heading: -90 },
-      { x: -3.5, y: -1.0, heading: -90 },
-      { x: -3.5, y: -3.5, heading: -90 },
+      wp(0, -2), wp(0, -0.8), wp(-0.7, 0.8), wp(0.7, 0.8), wp(0.7, 0.2),
+      wp(-0.7, 0.2), wp(-0.7, 0.8), wp(0, -0.5), wp(0, -2),
     ],
   },
   {
     scenarioName: 'Maze',
     name: 'Maze Run',
+    description: 'Navigate start to exit through the labyrinth',
     waypoints: [
-      { x: -4.0, y: -4.0, heading: 0 },
-      { x: 2.0, y: -2.0, heading: 0 },
-      { x: 2.0, y: 0.0, heading: 90 },
-      { x: 2.0, y: 2.0, heading: 90 },
-      { x: -0.5, y: 2.0, heading: 180 },
-      { x: -0.5, y: 4.0, heading: 90 },
-      { x: 3.0, y: 4.0, heading: 0 },
+      wp(-4.0, -4.0), wp(1.0, -3.0), wp(1.0, -1.0), wp(-1.2, -1.0),
+      wp(-1.2, 2.5), wp(-1.2, 3.6), wp(1.5, 3.6), wp(3.0, 3.5),
+    ],
+  },
+  {
+    scenarioName: 'Obstacle Course',
+    name: 'Slalom',
+    description: 'Weave between scattered obstacles and pillars',
+    waypoints: [
+      wp(-4.0, -4.0), wp(-2.9, -3.4), wp(-2.9, -0.8), wp(-3.4, 0.2), wp(-2.9, 1.2),
+      wp(-2.2, 2.0), wp(-1.6, 3.5), wp(0.0, 3.5), wp(0.4, 2.4), wp(2.2, 2.6),
+      wp(4.2, 2.6), wp(4.2, 0.2), wp(4.2, -2.0), wp(3.0, -3.5), wp(1.6, -3.5),
+      wp(1.6, -2.3), wp(0.2, -2.0), wp(-0.5, -0.8), wp(-1.4, -1.2), wp(-1.4, -0.2), wp(-2.0, -0.2),
+      wp(-3.8, -1.0), wp(-3.8, -3.5), wp(-4.0, -4.0),
+    ],
+  },
+  {
+    scenarioName: 'Room Patrol',
+    name: 'Patrol Loop',
+    description: 'Perimeter patrol around furniture islands',
+    waypoints: [
+      wp(-4.0, -4.0), wp(-4.0, 0.0), wp(-4.0, 4.0), wp(0.0, 4.0), wp(3.8, 4.0),
+      wp(3.8, 0.0), wp(3.8, -4.0), wp(0.0, -4.0), wp(-4.0, -4.0),
+    ],
+  },
+  {
+    scenarioName: 'Docking Bay',
+    name: 'Dock and Return',
+    description: 'Enter the bay, circle the island and return',
+    waypoints: [
+      wp(-4.0, 0.0), wp(-1.0, 0.0), wp(0.5, 0.0), wp(0.5, 1.0), wp(2.5, 1.0),
+      wp(2.5, -1.0), wp(0.5, -1.0), wp(0.5, 0.0), wp(-1.0, 0.0), wp(-4.0, 0.0),
     ],
   },
 ];
+
+export function getExamplePathsForScenario(scenarioName: string): ExamplePath[] {
+  return EXAMPLE_PATHS.filter((p) => p.scenarioName === scenarioName);
+}
