@@ -24,7 +24,11 @@ class WaypointMemory:
     and replay during autonomous execution using IMU navigation.
     """
 
-    def __init__(self, mega_interface=None, sensor_manager=None):
+    def __init__(self, mega_interface=None, sensor_manager=None, simulation_mode=False):
+        self.simulation_mode = simulation_mode
+        self._record_lock = threading.Lock()
+        self._motion_lock = threading.Lock()
+        self._replay_cancel = threading.Event()
         self.mega = mega_interface
         self.sensors = sensor_manager
         self.db = None  # Prisma client, set in initialize()
@@ -50,25 +54,31 @@ class WaypointMemory:
         """Set Prisma client."""
         self.db = db_client
 
-    def start_recording(self, name: str, description: str = None) -> dict:
-        """Start recording a new path. Creates SavedPath and begins capturing waypoints."""
-        if self.recording:
-            return {'success': False, 'error': 'Already recording'}
-
+    def create_path(self, name: str, description: str = None) -> dict:
+        """Create an empty SavedPath without starting a recording."""
         try:
             path = _run_async(self.db.savedpath.create(
                 data={'name': name, 'description': description}
             ))
-            self.current_path_id = path.id
-            self.recorded_waypoints = []
-            self.recording = True
-            self.last_record_time = 0.0
-            logger.info(f"Started recording path '{name}' (id={path.id})")
             return {'success': True, 'path_id': path.id, 'name': name}
-
         except Exception as e:
-            logger.error(f"Failed to start recording: {e}")
+            logger.error(f"Failed to create path: {e}")
             return {'success': False, 'error': str(e)}
+
+    def start_recording(self, name: str, description: str = None) -> dict:
+        """Start recording a new path. Creates SavedPath and begins capturing waypoints."""
+        with self._record_lock:
+            if self.recording:
+                return {'success': False, 'error': 'Already recording'}
+
+            result = self.create_path(name, description)
+            if result['success']:
+                self.current_path_id = result['path_id']
+                self.recorded_waypoints = []
+                self.last_record_time = 0.0
+                self.recording = True
+                logger.info(f"Started recording path '{name}' (id={self.current_path_id})")
+            return result
 
     def record_waypoint(self, actions: dict = None) -> dict:
         """Record a single waypoint at current position. Call manually or via auto-record."""
@@ -240,13 +250,17 @@ class WaypointMemory:
         if not path_data or not path_data['waypoints']:
             return {'success': False, 'error': 'Path not found or empty'}
 
-        self.replaying = True
-        self.current_replay_path_id = path_id
-        self.replay_index = 0
+        with self._motion_lock:
+            if self.replaying:
+                return {'success': False, 'error': 'Already replaying'}
+            cancel = self._replay_cancel = threading.Event()
+            self.replaying = True
+            self.current_replay_path_id = path_id
+            self.replay_index = 0
 
         self.replay_thread = threading.Thread(
             target=self._replay_loop,
-            args=(path_data['waypoints'],),
+            args=(path_data['waypoints'], cancel),
             daemon=True,
             name="waypoint-replay"
         )
@@ -256,39 +270,76 @@ class WaypointMemory:
 
     def stop_replay(self):
         """Stop the current replay."""
-        if not self.replaying:
-            return
-        self.replaying = False
-        self.current_replay_path_id = None
-        self.replay_index = 0
+        with self._motion_lock:
+            if not self.replaying:
+                return
+            self._replay_cancel.set()
+            self.replaying = False
+            self.current_replay_path_id = None
+            self.replay_index = 0
+            if self.mega:
+                self.mega.send_command_to_mega('s')
         logger.info("Replay stopped")
 
-    def _replay_loop(self, waypoints: List[dict]):
+    def _drive(self, command: str, cancel: threading.Event):
+        """Send a replay command unless this replay has been cancelled."""
+        with self._motion_lock:
+            if not cancel.is_set() and self.mega:
+                self.mega.send_command_to_mega(command)
+
+    def _replay_loop(self, waypoints: List[dict], cancel: threading.Event):
         """Navigate through waypoints using IMU dead reckoning."""
-        for i, wp in enumerate(waypoints):
-            if not self.replaying:
+        try:
+            for i, wp in enumerate(waypoints):
+                if cancel.is_set():
+                    break
+
+                target_x = wp['x']
+                target_y = wp['y']
+                target_heading = wp['heading']
+
+                logger.info(f"Replay waypoint #{i}: ({target_x:.2f}, {target_y:.2f}), heading={target_heading:.1f}")
+
+                if self.simulation_mode:
+                    self._navigate_sim_waypoint(target_x, target_y, cancel)
+                else:
+                    self._navigate_to_waypoint(target_x, target_y, target_heading, cancel)
+
+                if wp.get('actions') and self.mega:
+                    self._execute_waypoint_actions(wp['actions'], cancel)
+
+                self.replay_index = i + 1
+                cancel.wait(0.1)
+            logger.info("Replay completed")
+        except Exception as e:
+            logger.error(f"Replay failed: {e}")
+            self._drive('s', cancel)
+        finally:
+            with self._motion_lock:
+                if cancel is self._replay_cancel:
+                    self.replaying = False
+
+    def _navigate_sim_waypoint(self, target_x: float, target_y: float, cancel: threading.Event):
+        """Closed-loop steering in the simulation frame (0 = +Y, clockwise positive)."""
+        if not self.get_position or not self.mega:
+            logger.warning("Cannot navigate: no position callback or mega interface")
+            return
+
+        x, y = self.get_position()[:2]
+        deadline = time.time() + math.hypot(target_x - x, target_y - y) / 0.3 + 10.0
+
+        while not cancel.is_set() and time.time() < deadline:
+            x, y = self.get_position()[:2]
+            if math.hypot(target_x - x, target_y - y) < 0.15:
                 break
+            desired = math.degrees(math.atan2(target_x - x, target_y - y))
+            error = (desired - self.get_orientation()[2] + 180) % 360 - 180
+            self._drive('f' if abs(error) <= 5 else 'y' if error > 0 else 't', cancel)
+            cancel.wait(1.0 / 30.0)
+        self._drive('s', cancel)
 
-            target_x = wp['x']
-            target_y = wp['y']
-            target_heading = wp['heading']
-
-            logger.info(f"Replay waypoint #{i}: ({target_x:.2f}, {target_y:.2f}), heading={target_heading:.1f}")
-
-            # Navigate to waypoint
-            self._navigate_to_waypoint(target_x, target_y, target_heading)
-
-            # Execute actions at waypoint if any
-            if wp.get('actions') and self.mega:
-                self._execute_waypoint_actions(wp['actions'])
-
-            self.replay_index = i + 1
-            time.sleep(0.1)
-
-        self.replaying = False
-        logger.info("Replay completed")
-
-    def _navigate_to_waypoint(self, target_x: float, target_y: float, target_heading: float):
+    def _navigate_to_waypoint(self, target_x: float, target_y: float, target_heading: float,
+                              cancel: threading.Event):
         """Navigate to a single waypoint using IMU dead reckoning."""
         if not self.get_position or not self.mega:
             logger.warning("Cannot navigate: no position callback or mega interface")
@@ -299,7 +350,7 @@ class WaypointMemory:
         heading_tolerance = 10.0  # degrees
 
         for attempt in range(max_attempts):
-            if not self.replaying:
+            if cancel.is_set():
                 return
 
             pos = self.get_position()
@@ -329,23 +380,23 @@ class WaypointMemory:
             # Turn if heading is off
             if abs(heading_error) > heading_tolerance:
                 direction = 't' if heading_error > 0 else 'y'  # t=turn left CCW, y=turn right CW
-                self.mega.send_command(direction)
-                time.sleep(abs(heading_error) / 90.0)  # Rough time estimate
-                self.mega.send_command('s')
-                time.sleep(0.2)
+                self._drive(direction, cancel)
+                cancel.wait(abs(heading_error) / 90.0)  # Rough time estimate
+                self._drive('s', cancel)
+                cancel.wait(0.2)
                 continue
 
             # Move forward
-            self.mega.send_command('f')
+            self._drive('f', cancel)
             # Move for estimated time based on distance
             move_time = min(distance / 0.2, 2.0)  # ~0.2 m/s, max 2s
-            time.sleep(move_time)
-            self.mega.send_command('s')
-            time.sleep(0.2)
+            cancel.wait(move_time)
+            self._drive('s', cancel)
+            cancel.wait(0.2)
 
         logger.warning(f"Waypoint navigation: max attempts reached for ({target_x:.2f}, {target_y:.2f})")
 
-    def _execute_waypoint_actions(self, actions):
+    def _execute_waypoint_actions(self, actions, cancel: threading.Event):
         """Execute actions stored at a waypoint."""
         if not isinstance(actions, dict) or not self.mega:
             return
@@ -355,23 +406,23 @@ class WaypointMemory:
 
         if action_type == 'gripper':
             cmd = 'no' if action_value == 'open' else 'nc'
-            self.mega.send_command(cmd)
+            self._drive(cmd, cancel)
         elif action_type == 'tilt':
             if action_value in ('up', 'down', 'center'):
-                cmd = {'up': 'tu', 'down': 'td', 'center': 'tt'}[action_value]
-                self.mega.send_command(cmd)
+                cmd = {'up': 'mu', 'down': 'md', 'center': 'mc'}[action_value]
+                self._drive(cmd, cancel)
             elif action_value and action_value.startswith('angle_'):
                 angle = action_value.replace('angle_', '')
-                self.mega.send_command(f'ta{angle}')
+                self._drive(f'ta{angle}', cancel)
         elif action_type == 'move':
             direction_map = {'forward': 'f', 'backward': 'b', 'forward-left': 'q', 'forward-right': 'e', 'backward-left': 'z', 'backward-right': 'x'}
             cmd = direction_map.get(action_value)
             if cmd:
-                self.mega.send_command(cmd)
-                time.sleep(1.0)
-                self.mega.send_command('s')
+                self._drive(cmd, cancel)
+                cancel.wait(1.0)
+                self._drive('s', cancel)
 
     def cleanup(self):
         """Stop recording/replaying."""
         self.recording = False
-        self.replaying = False
+        self.stop_replay()

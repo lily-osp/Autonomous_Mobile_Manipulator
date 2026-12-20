@@ -9,6 +9,7 @@ import logging
 import math
 import time
 from automation_engine import _run_async
+from simulation_engine import MAX_STEP_DT, is_valid_command, validate_obstacles
 
 try:
     import sys, os
@@ -615,7 +616,8 @@ def create_path():
     name = data.get('name')
     if not name:
         return jsonify({'error': 'Name is required'}), 400
-    result = _waypoint_memory.start_recording(name, data.get('description'))
+    start = _waypoint_memory.create_path if data.get('record') is False else _waypoint_memory.start_recording
+    result = start(name, data.get('description'))
     return jsonify(result)
 
 
@@ -975,9 +977,14 @@ def ml_sim_state():
 def ml_sim_reset():
     """Reset SimulationEngine to initial state."""
     data = request.get_json(silent=True) or {}
+    obstacles = data.get('obstacles')
+    if obstacles is not None:
+        obstacles = validate_obstacles(obstacles)
+        if obstacles is None:
+            return jsonify({'error': 'invalid obstacles'}), 400
     try:
         from simulation_engine import reset_engine
-        reset_engine(data.get('obstacles'))
+        reset_engine(obstacles)
         return jsonify({'success': True})
     except ImportError:
         return jsonify({'error': 'SimulationEngine not available'}), 503
@@ -989,6 +996,10 @@ def ml_sim_step():
     data = request.get_json(silent=True) or {}
     cmd = data.get('command', 's')
     dt = data.get('dt', 1.0/30.0)
+    if not is_valid_command(cmd):
+        return jsonify({'error': 'invalid command'}), 400
+    if isinstance(dt, bool) or not isinstance(dt, (int, float)) or not 0 < dt <= MAX_STEP_DT:
+        return jsonify({'error': f'dt must be in (0, {MAX_STEP_DT}]'}), 400
     try:
         from simulation_engine import get_engine
         sim = get_engine()
@@ -1003,7 +1014,9 @@ def ml_sim_step():
 def ml_sim_obstacles():
     """Set obstacles for SimulationEngine (synced from map)."""
     data = request.get_json(silent=True) or {}
-    obstacles = data.get('obstacles', [])
+    obstacles = validate_obstacles(data.get('obstacles'))
+    if obstacles is None:
+        return jsonify({'error': 'invalid obstacles'}), 400
     try:
         from simulation_engine import get_engine
         sim = get_engine()
@@ -1053,7 +1066,7 @@ def ml_nav_set_goal():
         dx = float(x) - state['x']
         dy = float(y) - state['y']
         _nav_goal['distance'] = round(math.sqrt(dx*dx + dy*dy), 2)
-        _nav_goal['heading_to_goal'] = round(math.degrees(math.atan2(dy, dx)), 1)
+        _nav_goal['heading_to_goal'] = round(math.degrees(math.atan2(dx, dy)), 1)
         sim.navigate_to(float(x), float(y))
     except Exception:
         _nav_goal['distance'] = 0
@@ -1079,7 +1092,7 @@ def ml_nav_get_goal():
         progress = round(max(0, min(100, (1 - remaining / max(start_dist, 0.01)) * 100)), 1)
         _nav_goal['remaining_distance'] = remaining
         _nav_goal['progress_pct'] = progress
-        _nav_goal['heading_to_goal'] = round(math.degrees(math.atan2(dy, dx)), 1)
+        _nav_goal['heading_to_goal'] = round(math.degrees(math.atan2(dx, dy)), 1)
         _nav_goal['robot_position'] = {'x': round(state['x'], 3), 'y': round(state['y'], 3)}
         if remaining < 0.3 and not _nav_goal.get('reached'):
             _nav_goal['reached'] = True

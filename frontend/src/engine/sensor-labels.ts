@@ -84,72 +84,37 @@ export function createCameraFrustum(): THREE.Group {
 
   // Position at front of robot
   group.position.set(0, 0.25, 0.13);
-  group.rotation.x = Math.PI / 2; // point forward
+
 
   return group;
 }
 
-export function createSensorLabel(
-  text: string,
-  position: THREE.Vector3,
-  color: number = 0xf4f4f4
-): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d')!;
-  canvas.width = 128;
-  canvas.height = 32;
-
-  ctx.fillStyle = 'rgba(22, 22, 22, 0.8)';
-  ctx.roundRect(0, 0, 128, 32, 4);
-  ctx.fill();
-
-  ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
-  ctx.font = '600 18px IBM Plex Mono, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 64, 16);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.minFilter = THREE.LinearFilter;
-
-  const spriteMat = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false,
-  });
-  const sprite = new THREE.Sprite(spriteMat);
-  sprite.scale.set(0.12, 0.03, 1);
-  sprite.position.copy(position);
-
-  return sprite;
+interface LabelState { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; text: string; color: number; }
+const labels=new WeakMap<THREE.Sprite,LabelState>();
+function redraw(state: LabelState,text: string,color: number) {
+  const ctx=state.canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  ctx.clearRect(0,0,128,32); ctx.beginPath();
+  ctx.fillStyle='rgba(22, 22, 22, 0.8)'; ctx.roundRect(0,0,128,32,4); ctx.fill();
+  ctx.fillStyle=`#${color.toString(16).padStart(6,'0')}`; ctx.font='600 18px IBM Plex Mono, monospace';
+  ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(text,64,16);
+  state.text=text; state.color=color; state.texture.needsUpdate=true;
 }
-
-export function updateSensorLabel(sprite: THREE.Sprite, distanceMm: number, maxMm: number) {
-  const ratio = distanceMm / maxMm;
-  let color: number;
-  if (ratio < 0.15) color = 0xff2222;
-  else if (ratio < 0.3) color = 0xff8800;
-  else color = 0x00cc66;
-
-  const text = distanceMm >= 1000 ? `${(distanceMm / 1000).toFixed(1)}m` : `${Math.round(distanceMm)}mm`;
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d')!;
-  canvas.width = 128;
-  canvas.height = 32;
-
-  ctx.fillStyle = 'rgba(22, 22, 22, 0.8)';
-  ctx.roundRect(0, 0, 128, 32, 4);
-  ctx.fill();
-
-  ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
-  ctx.font = '600 18px IBM Plex Mono, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 64, 16);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.minFilter = THREE.LinearFilter;
-  (sprite.material as THREE.SpriteMaterial).map = texture;
-  (sprite.material as THREE.SpriteMaterial).needsUpdate = true;
+export function createSensorLabel(text: string,position: THREE.Vector3,color=0xf4f4f4): THREE.Sprite {
+  const canvas=document.createElement('canvas'); canvas.width=128; canvas.height=32;
+  const texture=new THREE.CanvasTexture(canvas); texture.minFilter=THREE.LinearFilter;
+  const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:texture,transparent:true,depthTest:false}));
+  const state={canvas,texture,text,color}; labels.set(sprite,state); redraw(state,text,color);
+  sprite.scale.set(0.12,0.03,1); sprite.position.copy(position); return sprite;
+}
+export function updateSensorLabel(sprite: THREE.Sprite,distanceMm: number,maxMm: number) {
+  const state=labels.get(sprite); if (!state) return;
+  const distance=Number.isFinite(distanceMm)?Math.max(0,distanceMm):maxMm;
+  const ratio=distance/maxMm,color=ratio<0.15?0xff2222:ratio<0.3?0xff8800:0x00cc66;
+  const text=distance>=1000?`${(distance/1000).toFixed(1)}m`:`${Math.round(distance)}mm`;
+  if (text!==state.text || color!==state.color) redraw(state,text,color);
+}
+export function disposeSensorLabel(sprite: THREE.Sprite) {
+  const state=labels.get(sprite); if (!state) return;
+  sprite.removeFromParent(); state.texture.dispose(); sprite.material.dispose(); labels.delete(sprite);
 }

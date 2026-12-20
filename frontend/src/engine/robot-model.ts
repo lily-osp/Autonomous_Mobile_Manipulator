@@ -7,6 +7,7 @@
 //   Body occupies z = 0 → 0.12  (12cm tall)
 
 import * as THREE from 'three';
+import { SENSOR_MOUNTS } from './sensor-layout';
 import type { RobotModelParts } from '../types/twin';
 
 // ─── Material factory ────────────────────────────────────────────────────────
@@ -69,6 +70,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
       mkMat(0x445566, 0x1a2233, 0.35, 0.8)
     );
     wheel.position.set(wx, wy, 0.045);
+    wheel.rotation.order = 'ZYX';
     wheel.rotation.z = angle - Math.PI / 2; // axle points radially outward
     wheel.castShadow = true;
     group.add(wheel);
@@ -118,31 +120,14 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   //
   //  Two sensors per side, offset ±40mm along the face.
   const laserSensors: THREE.Mesh[] = [];
-  const FACE_R = HEX_R * Math.cos(Math.PI / 6); // ≈ 0.190 — mid-edge apothem
-
-  // [x, y, rotation-z] — rotation-z aligns sensor to face outward from that face
-  const IR_DEFS: [number, number, number][] = [
-    // IR Right 1 (A2)  — right face, front half
-    [ FACE_R,  0.045, 0],
-    // IR Right 2 (A9)  — right face, back half
-    [ FACE_R, -0.045, 0],
-    // IR Left 1 (A0)   — left face, front half
-    [-FACE_R,  0.045, Math.PI],
-    // IR Left 2 (A1)   — left face, back half
-    [-FACE_R, -0.045, Math.PI],
-    // IR Back 1 (A10)  — back-right face
-    [ 0.09, -0.175, -Math.PI * 2 / 3],
-    // IR Back 2 (A11)  — back-left face
-    [-0.09, -0.175,  Math.PI * 2 / 3],
-  ];
-
-  IR_DEFS.forEach(([x, y, rz]) => {
+  const irMounts = Object.values(SENSOR_MOUNTS).filter(mount => mount.kind === 'ir');
+  irMounts.forEach(({ x, y, z, bearingDeg }) => {
     const s = new THREE.Mesh(
       new THREE.BoxGeometry(0.028, 0.016, 0.014),
       mkMat(0x00ff88, 0x00ff88, 0.6)
     );
-    s.position.set(x, y, 0.085);
-    s.rotation.z = rz;
+    s.position.set(x, y, z);
+    s.rotation.z = Math.PI / 2 - bearingDeg * Math.PI / 180;
     group.add(s);
     laserSensors.push(s);
   });
@@ -152,30 +137,25 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   // Front-right face midpoint: (0.095, 0.165). Face normal at 30° from +X.
   // Front-left  face midpoint: (-0.095, 0.165). Face normal at 150°.
   const ultraSensors: THREE.Mesh[] = [];
-  [
-    { x:  0.095, y: 0.165, rz: -Math.PI / 6 },  // Ultrasonic FR (D24/D25)
-    { x: -0.095, y: 0.165, rz:  Math.PI / 6 },  // Ultrasonic FL (D22/D23)
-  ].forEach(({ x, y, rz }) => {
+  Object.values(SENSOR_MOUNTS).filter(mount => mount.kind === 'ultra').forEach(({ x, y, z, bearingDeg }) => {
     const s = new THREE.Mesh(
       new THREE.CylinderGeometry(0.013, 0.013, 0.020, 10),
       mkMat(0x44ddff, 0x44ddff, 0.55)
     );
-    s.position.set(x, y, 0.085);
-    s.rotation.x = Math.PI / 2;
-    s.rotation.z = rz;
+    s.position.set(x, y, z);
+    s.rotation.z = -bearingDeg * Math.PI / 180;
     group.add(s);
     ultraSensors.push(s);
   });
 
   // ── 6. LINE SENSORS (A6/A7/A8) — 3 in a row at the front underside ──────
   const lineSensors: THREE.Mesh[] = [];
-  [-0.048, 0, 0.048].forEach((lx) => {
+  Object.values(SENSOR_MOUNTS).filter(mount => mount.kind === 'line').forEach(({ x, y }) => {
     const s = new THREE.Mesh(
       new THREE.CircleGeometry(0.010, 8),
       mkMat(0xffcc00, 0xffcc00, 0.7)
     );
-    s.position.set(lx, 0.15, 0.002);
-    s.rotation.x = -Math.PI / 2;
+    s.position.set(x, y, 0.002);
     group.add(s);
     lineSensors.push(s);
   });
@@ -329,12 +309,22 @@ export function updateLineSensors(
   const threshold = 512;
   [readings.line_left, readings.line_center, readings.line_right].forEach((v, i) => {
     const m = parts.lineSensors[i].material as THREE.MeshStandardMaterial;
-    const on = v < threshold;
+    // Firmware polarity: raw ADC above threshold means the sensor sees the dark line.
+    const on = v > threshold;
     m.emissiveIntensity = on ? 1.0 : 0.5;
     m.color.setHex(on ? 0xffffff : 0xffcc00);
   });
 }
 
-export function updateWheelRotation(speed: number, parts: RobotModelParts) {
-  parts.wheels.forEach((w) => { w.rotation.y += speed * 0.012; });
+export function updateWheelRotation(
+  speed: number | [number, number, number],
+  parts: RobotModelParts,
+  dt: number = 1 / 30
+) {
+  const wheelRadiusMm = 45;
+  parts.wheels.forEach((w, i) => {
+    const linear = Array.isArray(speed) ? speed[i] ?? 0 : speed;
+    const angular = linear / wheelRadiusMm; // rad/s
+    w.rotation.y += angular * Math.max(0, Math.min(dt, 0.2));
+  });
 }

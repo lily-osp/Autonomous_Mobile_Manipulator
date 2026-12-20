@@ -21,6 +21,9 @@ export interface WorldStateData {
   gridHeight: number;
   gridOriginX: number;
   gridOriginY: number;
+  gridResolutionX: number;
+  gridResolutionY: number;
+  gridVersion: number;
   obstacles: Array<{ x: number; y: number; width: number; height: number; depth: number }>;
   waypoints: Array<{ x: number; y: number }>;
   sensorRays: SensorRay[];
@@ -30,17 +33,28 @@ export interface WorldStateData {
 }
 
 type WorldListener = (data: WorldStateData) => void;
-type WorldSource = 'sim' | 'real' | 'map-draw' | 'twin-interact';
+type WorldSource = 'sim' | 'real' | 'map-draw' | 'twin-interact' | 'map-view';
+
+// Map grid: 10 m x 10 m centered on the origin, 60 x 50 cells.
+export const MAP_GRID_WIDTH = 60;
+export const MAP_GRID_HEIGHT = 50;
+export const MAP_GRID_ORIGIN_X = -5;
+export const MAP_GRID_ORIGIN_Y = -5;
+export const MAP_GRID_RES_X = 10 / MAP_GRID_WIDTH;
+export const MAP_GRID_RES_Y = 10 / MAP_GRID_HEIGHT;
 
 class WorldStateManager {
   private data: WorldStateData = {
     robotPosition: { x: 0, y: 0, heading: 0 },
     robotPosition3D: { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 },
-    occupancyGrid: new Float32Array(3000),
-    gridWidth: 60,
-    gridHeight: 50,
-    gridOriginX: 0,
-    gridOriginY: 0,
+    occupancyGrid: new Float32Array(MAP_GRID_WIDTH * MAP_GRID_HEIGHT),
+    gridWidth: MAP_GRID_WIDTH,
+    gridHeight: MAP_GRID_HEIGHT,
+    gridOriginX: MAP_GRID_ORIGIN_X,
+    gridOriginY: MAP_GRID_ORIGIN_Y,
+    gridResolutionX: MAP_GRID_RES_X,
+    gridResolutionY: MAP_GRID_RES_Y,
+    gridVersion: 0,
     obstacles: [],
     waypoints: [],
     sensorRays: [],
@@ -57,12 +71,23 @@ class WorldStateManager {
 
   update(source: WorldSource, partial: Partial<WorldStateData>) {
     Object.assign(this.data, partial);
+    if (
+      'occupancyGrid' in partial ||
+      'gridWidth' in partial ||
+      'gridHeight' in partial ||
+      'gridOriginX' in partial ||
+      'gridOriginY' in partial
+    ) {
+      this.data.gridVersion += 1;
+    }
     this.data.timestamp = Date.now();
     this.data.source = source;
     this.notifyAll();
   }
 
   setOccupancyCell(gx: number, gy: number, occupied: boolean) {
+    if (!Number.isInteger(gx) || !Number.isInteger(gy)) return;
+    if (gx < 0 || gx >= this.data.gridWidth || gy < 0 || gy >= this.data.gridHeight) return;
     const idx = gy * this.data.gridWidth + gx;
     if (idx >= 0 && idx < this.data.occupancyGrid.length) {
       this.data.occupancyGrid[idx] = occupied ? 1 : 0;
@@ -70,11 +95,10 @@ class WorldStateManager {
   }
 
   isOccupied(gx: number, gy: number): boolean {
+    if (!Number.isInteger(gx) || !Number.isInteger(gy)) return false;
+    if (gx < 0 || gx >= this.data.gridWidth || gy < 0 || gy >= this.data.gridHeight) return false;
     const idx = gy * this.data.gridWidth + gx;
-    if (idx >= 0 && idx < this.data.occupancyGrid.length) {
-      return this.data.occupancyGrid[idx] > 0.5;
-    }
-    return false;
+    return idx >= 0 && idx < this.data.occupancyGrid.length && this.data.occupancyGrid[idx] > 0.5;
   }
 
   addObstacle(obs: { x: number; y: number; width: number; height: number; depth: number }) {
@@ -84,7 +108,6 @@ class WorldStateManager {
 
   removeAllObstacles() {
     this.data.obstacles = [];
-    this.data.occupancyGrid.fill(0);
     this.notifyAll();
   }
 

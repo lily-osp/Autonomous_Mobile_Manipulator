@@ -1,8 +1,8 @@
 // Control panel — joint sliders, gripper toggle, mode selector, emergency stop
 
 import { getTwinState, updateTwinState } from '../state/twin-state';
-import { sendMovementCommand, fetchPaths, createPath, addWaypointsToPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
-import { EXAMPLE_PATHS } from '../engine/scenario';
+import { emergencyStop, sendMovementCommand, fetchPaths, createPath, addWaypointsToPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
+import { EXAMPLE_PATHS, type ExamplePath } from '../engine/scenario';
 import { loadWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult } from './digital-twin';
 import { renderMap, destroyMap } from './map-view';
 import { loadAllRecordings, type Recording } from '../engine/recording';
@@ -10,8 +10,33 @@ import { loadAllRecordings, type Recording } from '../engine/recording';
 let containerEl: HTMLElement | null = null;
 let activeMovementCmd: string | null = null;
 let recFrameInterval: ReturnType<typeof setInterval> | null = null;
+let followUiInterval: ReturnType<typeof setInterval> | null = null;
+let rrtUiInterval: ReturnType<typeof setInterval> | null = null;
 let wpRecording = false;
 let wpRecInterval: ReturnType<typeof setInterval> | null = null;
+
+function isSim(): boolean {
+  return getSimulationMode() === 'simulation';
+}
+
+async function createExamplePathIfMissing(example: ExamplePath): Promise<number | null> {
+  try {
+    const existing = await fetchPaths();
+    const found = existing.paths?.find((p) => p.name === example.name);
+    if (found) return found.id;
+    const res = await createPath(example.name, 'Example path for ' + example.scenarioName);
+    if (!res.success || !res.path_id) return null;
+    try {
+      await addWaypointsToPath(res.path_id, example.waypoints);
+    } finally {
+      await apiStopRecording().catch(() => {});
+    }
+    return res.path_id;
+  } catch {
+    await apiStopRecording().catch(() => {});
+    return null;
+  }
+}
 
 export function initTwinControls(parent: HTMLElement) {
 
@@ -31,7 +56,11 @@ export function initTwinControls(parent: HTMLElement) {
       <h4>Lifter</h4>
       <div class="lifter-labels"><span>DOWN</span><span>UP</span></div>
       <input type="range" id="lifter-slider" min="0" max="100" value="50" class="twin-slider" />
-      <span class="twin-slider-value" id="lifter-value">50mm</span>
+      <span class="twin-slider-value" id="lifter-value">50%</span>
+      <div style="display:flex;gap:4px;margin-top:6px">
+        <button class="twin-btn" id="lifter-down-btn" style="flex:1">Lift Down</button>
+        <button class="twin-btn" id="lifter-up-btn" style="flex:1">Lift Up</button>
+      </div>
       <div class="lifter-limits">
         <span class="limit-indicator" id="lifter-bottom-limit">▼ BOT</span>
         <span class="limit-indicator" id="lifter-top-limit">▲ TOP</span>
@@ -123,23 +152,26 @@ export function initTwinControls(parent: HTMLElement) {
   `;
   parent.appendChild(containerEl);
 
-  // Gripper toggle
+  // Gripper toggle — firmware commands are no/nc
   const gripperBtn = containerEl.querySelector('#gripper-toggle') as HTMLButtonElement;
   gripperBtn.addEventListener('click', () => {
     const open = !getTwinState().gripperOpen;
     updateTwinState({ gripperOpen: open });
-    gripperBtn.textContent = open ? 'Open / Close' : 'Open / Close';
-    sendMovementCommand(open ? 'go' : 'gc').catch(() => {});
+    gripperBtn.textContent = open ? 'Gripper: Open' : 'Gripper: Closed';
+    if (!isSim()) sendMovementCommand(open ? 'no' : 'nc').catch(() => {});
   });
 
-  // Tilt slider
+  // Tilt slider — update model live, send angle once on release
   const tiltSlider = containerEl.querySelector('#tilt-slider') as HTMLInputElement;
   const tiltValue = containerEl.querySelector('#tilt-value') as HTMLElement;
   tiltSlider.addEventListener('input', () => {
-    const val = parseInt(tiltSlider.value);
+    const val = parseInt(tiltSlider.value, 10);
     tiltValue.textContent = val + '°';
     updateTwinState({ tiltAngle: val });
-    sendMovementCommand(`ta${val}`).catch(() => {});
+  });
+  tiltSlider.addEventListener('change', () => {
+    const val = parseInt(tiltSlider.value, 10);
+    if (!isSim() && Number.isFinite(val)) sendMovementCommand(`ta${val}`).catch(() => {});
   });
 
   // Lifter slider with limit switch indicators
@@ -154,13 +186,25 @@ export function initTwinControls(parent: HTMLElement) {
   }
 
   lifterSlider.addEventListener('input', () => {
-    const val = parseInt(lifterSlider.value);
-    lifterValue.textContent = val + 'mm';
+    const val = parseInt(lifterSlider.value, 10);
+    lifterValue.textContent = val + '%';
     updateLifterLimits(val);
     updateTwinState({ lifterHeight: val });
-    sendMovementCommand(`lu${val}`).catch(() => {});
   });
-  updateLifterLimits(parseInt(lifterSlider.value));
+  updateLifterLimits(parseInt(lifterSlider.value, 10));
+
+  const lifterUpBtn = containerEl.querySelector('#lifter-up-btn') as HTMLButtonElement;
+  const lifterDownBtn = containerEl.querySelector('#lifter-down-btn') as HTMLButtonElement;
+  const moveLifter = (delta: number, command: string) => {
+    const next = Math.max(0, Math.min(100, parseInt(lifterSlider.value, 10) + delta));
+    lifterSlider.value = String(next);
+    lifterValue.textContent = next + '%';
+    updateLifterLimits(next);
+    updateTwinState({ lifterHeight: next });
+    if (!isSim()) sendMovementCommand(command).catch(() => {});
+  };
+  lifterUpBtn.addEventListener('click', () => moveLifter(10, 'u'));
+  lifterDownBtn.addEventListener('click', () => moveLifter(-10, 'd'));
 
   // --- Waypoint recording ---
   const pathSelector = containerEl.querySelector('#path-selector') as HTMLSelectElement;
@@ -192,13 +236,8 @@ export function initTwinControls(parent: HTMLElement) {
   async function loadExamplePaths() {
     let count = 0;
     for (const example of EXAMPLE_PATHS) {
-      try {
-        const res = await createPath(example.name, 'Example path for ' + example.scenarioName);
-        if (res.success) {
-          await addWaypointsToPath(res.path_id, example.waypoints);
-          count++;
-        }
-      } catch { /* skip duplicates */ }
+      const id = await createExamplePathIfMissing(example);
+      if (id !== null) count++;
     }
     refreshPathList();
     alert(`Loaded ${count} example path(s)`);
@@ -267,15 +306,19 @@ export function initTwinControls(parent: HTMLElement) {
   const stopFollowBtn = containerEl.querySelector('#stop-follow-btn') as HTMLButtonElement;
 
   followBtn.addEventListener('click', async () => {
-    const pathId = parseInt(pathSelector.value);
+    const pathId = parseInt(pathSelector.value, 10);
     if (isNaN(pathId)) return;
-    if (getSimulationMode() !== 'simulation') {
+    if (!isSim()) {
       alert('Start simulation first');
       return;
     }
     followBtn.disabled = true;
     stopFollowBtn.disabled = false;
-    await startPathFollowing(pathId);
+    const ok = await startPathFollowing(pathId);
+    if (!ok) {
+      followBtn.disabled = false;
+      stopFollowBtn.disabled = true;
+    }
   });
 
   stopFollowBtn.addEventListener('click', () => {
@@ -285,10 +328,14 @@ export function initTwinControls(parent: HTMLElement) {
   });
 
   // Enable follow button when a path is selected during simulation
-  setInterval(() => {
-    const mode = getSimulationMode();
+  followUiInterval = setInterval(() => {
+    const mode = isSim();
     const hasPath = pathSelector.value !== '';
-    followBtn.disabled = !(mode === 'simulation' && hasPath);
+    const following = getFollowStatus().active;
+    if (!following) {
+      followBtn.disabled = !(mode && hasPath);
+      stopFollowBtn.disabled = true;
+    }
   }, 500);
 
   // Simulation controls
@@ -312,20 +359,15 @@ export function initTwinControls(parent: HTMLElement) {
     simModeLabel.textContent = 'SIMULATION';
     simModeLabel.style.color = 'var(--cds-support-warning)';
 
-    // Seed a matching example waypoint path if available
+    // Seed a matching example waypoint path if available (idempotent).
     if (presetName) {
       const example = EXAMPLE_PATHS.find((p) => p.scenarioName === presetName);
       if (example) {
-        try {
-          const res = await createPath(example.name, 'Example path for ' + presetName);
-          if (res.success) {
-            await addWaypointsToPath(res.path_id, example.waypoints);
-            refreshPathList();
-            pathSelector.value = String(res.path_id);
-            loadWaypointPath(res.path_id);
-          }
-        } catch (e) {
-          console.warn('Failed to seed example path:', e);
+        const pathId = await createExamplePathIfMissing(example);
+        if (pathId !== null) {
+          refreshPathList();
+          pathSelector.value = String(pathId);
+          loadWaypointPath(pathId);
         }
       }
     }
@@ -342,8 +384,8 @@ export function initTwinControls(parent: HTMLElement) {
   const rrtStatusEl = containerEl.querySelector('#rrt-status') as HTMLElement;
   const rrtInfoEl = containerEl.querySelector('#rrt-info') as HTMLElement;
 
-  setInterval(() => {
-    if (getSimulationMode() !== 'simulation') {
+  rrtUiInterval = setInterval(() => {
+    if (!isSim()) {
       rrtStatusEl.style.display = 'none';
       return;
     }
@@ -438,10 +480,18 @@ export function initTwinControls(parent: HTMLElement) {
   playPlayBtn.addEventListener('click', () => {
     startPlayback(
       (frame, progress) => {
-        // Update twin state from recorded frame
+        const f = frame as {
+          x: number; y: number; heading: number;
+          sensors?: Recording['frames'][number]['sensors'];
+          gripperOpen?: boolean; tiltAngle?: number; lifterHeight?: number; aiMode?: string;
+        };
         updateTwinState({
-          position: { x: frame.x, y: frame.y, z: 0, roll: 0, pitch: 0, yaw: frame.heading },
-          heading: frame.heading,
+          position: { x: f.x, y: f.y, z: 0, roll: 0, pitch: 0, yaw: f.heading },
+          heading: f.heading,
+          ...(f.sensors ? { sensors: f.sensors } : {}),
+          ...(typeof f.gripperOpen === 'boolean' ? { gripperOpen: f.gripperOpen } : {}),
+          ...(typeof f.tiltAngle === 'number' ? { tiltAngle: f.tiltAngle } : {}),
+          ...(typeof f.lifterHeight === 'number' ? { lifterHeight: f.lifterHeight } : {}),
         });
         playbackScrub.value = String(Math.round(progress.progress * 1000));
       },
@@ -500,15 +550,15 @@ export function initTwinControls(parent: HTMLElement) {
     e: { vx: 212, vy: 212, omega: 0 },
     z: { vx: -212, vy: -212, omega: 0 },
     x: { vx: 212, vy: -212, omega: 0 },
-    t: { vx: 0, vy: 0, omega: 90 },
-    y: { vx: 0, vy: 0, omega: -90 },
+    t: { vx: 0, vy: 0, omega: -90 },
+    y: { vx: 0, vy: 0, omega: 90 },
     s: { vx: 0, vy: 0, omega: 0 },
   };
 
   function stopActiveMovement() {
     if (!activeMovementCmd) return;
     activeMovementCmd = null;
-    if (getSimulationMode() === 'simulation') {
+    if (isSim()) {
       stopSimulationRobot();
     } else {
       sendMovementCommand('s').catch(() => {});
@@ -518,26 +568,30 @@ export function initTwinControls(parent: HTMLElement) {
 
   function handleMovementClick(cmd: string) {
     if (cmd === 's') {
+      stopPathFollowing();
       stopActiveMovement();
       return;
     }
 
-    // If same command clicked again, stop
     if (activeMovementCmd === cmd) {
       stopActiveMovement();
       return;
     }
 
-    // Stop any previous movement
-    stopActiveMovement();
+    // Stop path following so manual commands are not overridden.
+    if (getFollowStatus().active) {
+      stopPathFollowing();
+      followBtn.disabled = false;
+      stopFollowBtn.disabled = true;
+    }
 
+    stopActiveMovement();
     activeMovementCmd = cmd;
 
-    // Highlight active button
     containerEl?.querySelectorAll('.move-btn').forEach((b) => b.classList.remove('active'));
     containerEl?.querySelector(`.move-btn[data-cmd="${cmd}"]`)?.classList.add('active');
 
-    if (getSimulationMode() === 'simulation') {
+    if (isSim()) {
       const vel = SIM_CMD_MAP[cmd];
       if (vel) commandSimulation(vel.vx, vel.vy, vel.omega);
     } else {
@@ -569,9 +623,17 @@ export function initTwinControls(parent: HTMLElement) {
   // Emergency stop
   const estopBtn = containerEl.querySelector('#twin-estop') as HTMLButtonElement;
   estopBtn.addEventListener('click', async () => {
+    activeMovementCmd = null;
+    stopPathFollowing();
+    stopSimulationRobot();
+    containerEl?.querySelectorAll('.move-btn').forEach((b) => b.classList.remove('active'));
+    followBtn.disabled = false;
+    stopFollowBtn.disabled = true;
     try {
-      await sendMovementCommand('x');
-    } catch {}
+      await emergencyStop();
+    } catch {
+      // Best effort; local simulation is already stopped.
+    }
   });
 
   // Sync mode label with actual state (initDigitalTwin auto-starts simulation)
@@ -586,11 +648,25 @@ export function destroyTwinControls() {
     clearInterval(recFrameInterval);
     recFrameInterval = null;
   }
+  if (followUiInterval) {
+    clearInterval(followUiInterval);
+    followUiInterval = null;
+  }
+  if (rrtUiInterval) {
+    clearInterval(rrtUiInterval);
+    rrtUiInterval = null;
+  }
   if (wpRecInterval) {
     clearInterval(wpRecInterval);
     wpRecInterval = null;
   }
-  wpRecording = false;
+  if (wpRecording) {
+    wpRecording = false;
+    apiStopRecording().catch(() => {});
+  }
+  if (isRecording()) {
+    stopRecording();
+  }
   activeMovementCmd = null;
   if (containerEl) {
     containerEl.remove();

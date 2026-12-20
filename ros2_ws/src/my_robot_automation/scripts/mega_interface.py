@@ -4,12 +4,14 @@ Handles communication with Arduino Mega for motor control and sensor reading
 Enhanced with automatic reconnection, connection monitoring, and robust error handling
 """
 
+import re
 import serial
 import time
 import threading
 import logging
 from typing import Optional, Callable, Dict, Any
 from config import MEGA_BAUDRATE, MEGA_TIMEOUT, MEGA_WRITE_TIMEOUT, MEGA_PORTS
+from simulation_engine import CMD_OMEGA, get_engine, is_valid_command
 
 logger = logging.getLogger(__name__)
 
@@ -325,23 +327,14 @@ class MegaInterface:
 
     def _sim_command(self, command: str) -> bool:
         """Route command through SimulationEngine."""
+        is_wheel = isinstance(command, str) and re.fullmatch(r'wstop|w[0-3]-?\d+(\.\d+)?', command)
+        if not (is_wheel or is_valid_command(command)):
+            logger.warning(f"Rejected invalid sim command: {command!r}")
+            self.stats['commands_failed'] += 1
+            return False
         try:
-            from simulation_engine import get_engine
-            sim = get_engine()
-            movement_commands = {'f', 'b', 'q', 'e', 'z', 'x', 't', 'y', 's'}
-            if command in movement_commands or command == 's':
-                sim.step(command)
-                self.stats['commands_sent'] += 1
-                return True
-            elif command.startswith('sp'):
-                return True
-            elif command in ('no', 'nc', 'nh'):
-                return True
-            elif command.startswith('ta'):
-                return True
-            return True
-        except ImportError:
-            logger.debug("SimulationEngine not available for sim command routing")
+            get_engine().drive(command)
+            self.stats['commands_sent'] += 1
             return True
         except Exception as e:
             logger.error(f"Sim command error: {e}")
@@ -490,6 +483,11 @@ class MegaInterface:
         success = self.send_command_to_mega(mega_command)
         if not success:
             return False
+
+        # The simulated IMU feed is not tied to the engine heading, so time the turn instead
+        if self.simulation_mode:
+            time.sleep(min(abs(angle), 360.0) / CMD_OMEGA['y'])
+            return self.stop_robot()
 
         # If no IMU heading function, use time-based fallback
         if get_heading_fn is None:

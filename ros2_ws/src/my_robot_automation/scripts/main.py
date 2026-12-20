@@ -22,8 +22,11 @@ from ai_decision import AIDecisionEngine
 from fsm import RobotFSM, State
 from line_follower import LineFollower
 from task_sequencer import TaskSequencer, TaskSequence, TaskStep, ActionType, StepCondition, ConditionType
+from simulation_engine import get_engine
 from config import (CAMERA_ID, CAMERA_WIDTH, CAMERA_HEIGHT,
                     AI_BACKEND, AI_MODEL, AI_LOOP_INTERVAL, AI_OPENAI_API_KEY)
+
+LINE_ADC_THRESHOLD = 512
 
 # ROS2 import (optional - for systems with ROS2 installed)
 try:
@@ -69,6 +72,7 @@ class AutonomousMobileManipulator:
                 logger.info("No MEGA detected — auto-switching to SIMULATION mode")
                 self.simulation_mode = True
                 self.sensor_manager.simulation_mode = True
+                self.mega_interface.simulation_mode = True
             else:
                 logger.warning("MEGA not found but --hardware was forced — continuing without sim fallback")
 
@@ -148,10 +152,15 @@ class AutonomousMobileManipulator:
         self.waypoint_memory = WaypointMemory(
             mega_interface=self.mega_interface,
             sensor_manager=self.sensor_manager,
+            simulation_mode=self.simulation_mode,
         )
         self.waypoint_memory.initialize(self.automation_engine.db)
-        self.waypoint_memory.get_position = lambda: self.current_position
-        self.waypoint_memory.get_orientation = lambda: self.current_orientation
+        if self.simulation_mode:
+            self.waypoint_memory.get_position = self._sim_position
+            self.waypoint_memory.get_orientation = self._sim_orientation
+        else:
+            self.waypoint_memory.get_position = lambda: self.current_position
+            self.waypoint_memory.get_orientation = lambda: self.current_orientation
         logger.info("Waypoint memory initialized")
 
         # Initialize AI decision engine
@@ -435,6 +444,19 @@ class AutonomousMobileManipulator:
         elif new == State.IDLE:
             self.mega_interface.send_command_to_mega('s')
 
+    def _sim_position(self) -> list:
+        state = get_engine().get_state()
+        return [state['x'], state['y'], 0.0]
+
+    def _sim_orientation(self) -> list:
+        return [0.0, 0.0, get_engine().get_state()['heading']]
+
+    def _line_states(self, data: dict) -> tuple:
+        if self.simulation_mode:
+            return tuple(data.get(f'line_{side}', 0) >= LINE_ADC_THRESHOLD for side in ('left', 'center', 'right'))
+        lines = data.get("line_sensors", {})
+        return tuple(lines.get(side, False) for side in ('left', 'center', 'right'))
+
     def _fsm_context(self) -> dict:
         """Context dict for task sequencer conditions."""
         data = self.sensor_manager.read_all_sensors() if self.sensor_manager else {}
@@ -451,18 +473,10 @@ class AutonomousMobileManipulator:
             try:
                 if self.sensor_manager:
                     data = self.sensor_manager.read_all_sensors()
-                    ls = data.get("line_sensors", {})
-                    self.fsm.tick_line_sensors(
-                        ls.get("left", False),
-                        ls.get("center", False),
-                        ls.get("right", False),
-                    )
+                    lines = self._line_states(data)
+                    self.fsm.tick_line_sensors(*lines)
                     if self.fsm.state == State.LINE_FOLLOW:
-                        self.line_follower.tick(
-                            ls.get("left", False),
-                            ls.get("center", False),
-                            ls.get("right", False),
-                        )
+                        self.line_follower.tick(*lines)
                     if self.fsm.state == State.TASK_SEQ:
                         self.task_sequencer.tick()
             except Exception as exc:
@@ -554,7 +568,6 @@ class AutonomousMobileManipulator:
     def _auto_calibrate_imu(self):
         try:
             if self.simulation_mode:
-                from simulation_engine import get_engine
                 sim = get_engine()
                 sim.calibrate_heading()
                 logger.info("SimulationEngine heading calibrated to 0°")

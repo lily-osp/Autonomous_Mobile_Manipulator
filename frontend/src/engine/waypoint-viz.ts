@@ -127,7 +127,7 @@ export function createReplayMarker(position: { x: number; y: number }, heading: 
     side: THREE.DoubleSide,
   });
   const ring = new THREE.Mesh(ringGeo, ringMat);
-  ring.rotation.x = -Math.PI / 2;
+
   ring.position.z = 0.002;
   group.add(ring);
 
@@ -139,12 +139,12 @@ export function createReplayMarker(position: { x: number; y: number }, heading: 
     emissiveIntensity: 1.0,
   });
   const dot = new THREE.Mesh(dotGeo, dotMat);
-  dot.rotation.x = -Math.PI / 2;
+
   dot.position.z = 0.003;
   group.add(dot);
 
   group.position.set(position.x, position.y, 0);
-  group.rotation.z = (heading * Math.PI) / 180;
+  group.rotation.z = -(heading * Math.PI) / 180;
 
   return group;
 }

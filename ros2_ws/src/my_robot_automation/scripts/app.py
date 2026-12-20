@@ -11,6 +11,7 @@ import json
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from config import FLASK_HOST, FLASK_PORT, FLASK_DEBUG
+from simulation_engine import CMD_VEL, get_engine, is_valid_command, validate_obstacles
 
 # ROS2 interface is optional (only available when ROS2 is installed)
 try:
@@ -21,6 +22,9 @@ except ImportError:
     ROS2_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+MAX_COMMAND_DURATION_MS = 60000
+CONTINUOUS_PERIOD_S = 1.0 / 30.0
 
 
 class FlaskApp:
@@ -39,8 +43,10 @@ class FlaskApp:
         self._ws_clients: list = []
         self._ws_lock = threading.Lock()
         self._continuous_cmd = None
-        self._continuous_cmd_thread = None
-        self._continuous_cmd_lock = threading.Lock()
+        self._continuous_cond = threading.Condition()
+        self._estop_generation = 0
+        self._continuous_cmd_thread = threading.Thread(target=self._run_continuous_command, daemon=True)
+        self._continuous_cmd_thread.start()
 
         logger.info(f"Mega interface: {type(mega_interface)}")
         logger.info(f"Sensor manager: {type(sensor_manager)}")
@@ -196,36 +202,41 @@ class FlaskApp:
 
         @self.app.route('/api/robot/command/continuous', methods=['POST'])
         def command_continuous():
-            data = request.get_json(silent=True) or {}
-            cmd = data.get('command', '')
-            with self._continuous_cmd_lock:
-                self._continuous_cmd = cmd
-                if cmd and cmd != 's' and (self._continuous_cmd_thread is None or not self._continuous_cmd_thread.is_alive()):
-                    self._continuous_cmd_thread = threading.Thread(target=self._run_continuous_command, daemon=True)
-                    self._continuous_cmd_thread.start()
-                elif not cmd or cmd == 's':
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                data = {}
+            cmd = data.get('command') or ''
+            if cmd in ('', 's'):
+                with self._continuous_cond:
                     self._continuous_cmd = None
+                    self._dispatch_command('s')
+                    self._continuous_cond.notify_all()
+                return jsonify({'ok': True, 'command': cmd})
+            if not is_valid_command(cmd):
+                return jsonify({'error': 'invalid command'}), 400
+            if not self.mega and not self.simulation_mode:
+                return jsonify({'error': 'mega not connected'}), 503
+            # Only motion is repeated; toggles and one-shot routines are sent once
+            with self._continuous_cond:
+                if cmd in CMD_VEL:
+                    self._continuous_cmd = cmd
+                else:
+                    if cmd == 'v':
+                        self._continuous_cmd = None
+                    self._dispatch_command(cmd)
+                self._continuous_cond.notify_all()
             return jsonify({'ok': True, 'command': cmd})
 
         @self.app.route('/api/sim/obstacles', methods=['GET', 'POST'])
         def sim_obstacles():
             if request.method == 'GET':
-                try:
-                    from simulation_engine import get_engine
-                    sim = get_engine()
-                    obstacles = sim.get_obstacles()
-                    return jsonify({'success': True, 'obstacles': obstacles})
-                except ImportError:
-                    return jsonify({'error': 'SimulationEngine not available'}), 503
-            data = request.get_json(silent=True) or {}
-            obstacles = data.get('obstacles', [])
-            try:
-                from simulation_engine import get_engine
-                sim = get_engine()
-                sim.set_obstacles(obstacles)
-                return jsonify({'success': True, 'count': len(obstacles)})
-            except ImportError:
-                return jsonify({'error': 'SimulationEngine not available'}), 503
+                return jsonify({'success': True, 'obstacles': get_engine().get_obstacles()})
+            data = request.get_json(silent=True)
+            obstacles = validate_obstacles(data.get('obstacles') if isinstance(data, dict) else None)
+            if obstacles is None:
+                return jsonify({'error': 'invalid obstacles'}), 400
+            get_engine().set_obstacles(obstacles)
+            return jsonify({'success': True, 'count': len(obstacles)})
 
         # Path Planning
         @self.app.route('/api/robot/sequences/execute', methods=['POST'])
@@ -337,22 +348,29 @@ class FlaskApp:
             """Command from frontend D-Pad / keyboard / click-to-move.
             Supports optional speed and duration (ms) for timed commands.
             """
-            data = request.get_json(silent=True) or {}
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                data = {}
             cmd = data.get('command', '')
-            if not cmd:
-                return jsonify({'error': 'command required'}), 400
-            if self.mega:
-                self.mega.send_command_to_mega(cmd)
-                # Optional: auto-stop after duration
-                duration_ms = data.get('duration')
-                if duration_ms and duration_ms > 0:
-                    import threading
-                    def _stop_after_delay():
-                        time.sleep(duration_ms / 1000.0)
-                        self.mega.send_command_to_mega('s')
-                    threading.Thread(target=_stop_after_delay, daemon=True).start()
-                return jsonify({'ok': True, 'command': cmd})
-            return jsonify({'error': 'mega not connected'}), 503
+            if not is_valid_command(cmd):
+                return jsonify({'error': 'valid command required'}), 400
+            duration_ms = data.get('duration')
+            if duration_ms is not None:
+                if (isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float))
+                        or not 0 <= duration_ms < float('inf')):
+                    return jsonify({'error': 'invalid duration'}), 400
+                duration_ms = min(duration_ms, MAX_COMMAND_DURATION_MS)
+            if not self.mega:
+                return jsonify({'error': 'mega not connected'}), 503
+            if cmd in ('s', 'v'):
+                self._clear_continuous()
+            self.mega.send_command_to_mega(cmd)
+            if duration_ms:
+                def _stop_after_delay():
+                    time.sleep(duration_ms / 1000.0)
+                    self.mega.send_command_to_mega('s')
+                threading.Thread(target=_stop_after_delay, daemon=True).start()
+            return jsonify({'ok': True, 'command': cmd})
 
         @self.app.route('/api/feeds')
         def get_all_feeds():
@@ -577,6 +595,7 @@ class FlaskApp:
         """Stop robot movement"""
         try:
             # Try Mega first, then ROS2
+            self._clear_continuous()
             success = False
             if self.mega:
                 success = self.mega.stop_robot()
@@ -625,6 +644,7 @@ class FlaskApp:
     def _stop_all_wheels(self):
         """Stop all wheels"""
         try:
+            self._clear_continuous()
             if self.mega:
                 success = self.mega.stop_all_wheels()
                 if success:
@@ -774,6 +794,8 @@ class FlaskApp:
                 return jsonify({'success': False, 'error': f'Invalid command. Valid: {", ".join(valid_commands)}, ta<angle>, ga<angle>, w[0-3]<speed>, wstop', 'timestamp': time.time()}), 400
 
             if self.mega:
+                if command in ('s', 'v', 'wstop'):
+                    self._clear_continuous()
                 success = self.mega.send_command_to_mega(command)
                 if success:
                     return jsonify({
@@ -798,25 +820,57 @@ class FlaskApp:
 
     def _emergency_stop(self):
         """Emergency stop all systems"""
+        with self._continuous_cond:
+            self._continuous_cmd = None
+            self._estop_generation += 1
+            stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v'))
+            self._continuous_cond.notify_all()
+
+        main_app = self.main_app
+        for label, owner, method in (
+            ('waypoint replay', 'waypoint_memory', 'stop_replay'),
+            ('AI loop', 'ai_engine', 'stop'),
+            ('line follower', 'line_follower', 'disengage'),
+            ('task sequencer', 'task_sequencer', 'stop'),
+        ):
+            component = getattr(main_app, owner, None)
+            if component:
+                self._try_estop_step(label, getattr(component, method))
+
+        # Repeat so that 'v' is the final word after the stops above
+        stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v')) and stopped
+        return jsonify({
+            'success': bool(stopped),
+            'message': 'Emergency stop executed' if stopped else 'Emergency stop command failed',
+            'timestamp': time.time()
+        }), 200 if stopped else 500
+
+    def _try_estop_step(self, label, action):
         try:
-            # Stop all movement
-            if self.mega:
-                self.mega.stop_all_wheels()
-                self.mega.stop_robot()
-
-            return jsonify({
-                'success': True,
-                'message': 'Emergency stop executed',
-                'timestamp': time.time()
-            })
-
+            result = action()
+            return True if result is None or isinstance(result, dict) else bool(result)
         except Exception as e:
-            logger.error(f'Emergency stop error: {str(e)}')
-            return jsonify({
-                'success': False,
-                'error': str(e),
-                'timestamp': time.time()
-            }), 500
+            logger.error(f'Emergency stop: {label} failed: {e}')
+            return False
+
+    def _dispatch_command(self, command):
+        if self.simulation_mode:
+            get_engine().drive(command)
+        if self.mega:
+            return self.mega.send_command_to_mega(command)
+        return self.simulation_mode
+
+    def _clear_continuous(self):
+        with self._continuous_cond:
+            self._continuous_cmd = None
+            self._continuous_cond.notify_all()
+
+    def _send_motion(self, command, generation):
+        """Send a navigation command unless an emergency stop happened since it started."""
+        with self._continuous_cond:
+            if generation != self._estop_generation:
+                return False
+            return self._dispatch_command(command)
 
     def _check_movement_safety(self, direction):
         """Check if movement in given direction is safe using sensor data"""
@@ -935,9 +989,13 @@ class FlaskApp:
     def _execute_sequence_async(self, sequence):
         """Execute sequence asynchronously"""
         try:
+            generation = self._estop_generation
             for command in sequence:
+                if generation != self._estop_generation:
+                    logger.warning('Sequence aborted by emergency stop')
+                    return
                 if self.mega:
-                    self.mega.send_command_to_mega(command)
+                    self._send_motion(command, generation)
                 # Add delay between commands
                 time.sleep(0.5)
 
@@ -1083,7 +1141,11 @@ class FlaskApp:
             else:
                 logger.warning("No main app reference - position tracking may not work correctly")
 
+            generation = self._estop_generation
             for i, waypoint in enumerate(waypoints):
+                if generation != self._estop_generation:
+                    logger.warning('Waypoint navigation aborted by emergency stop')
+                    return
                 # Handle waypoint data structure (could be dict with action or tuple)
                 if isinstance(waypoint, dict):
                     target_x, target_y, target_z = waypoint['x'], waypoint['y'], waypoint.get('z', 0)
@@ -1102,7 +1164,7 @@ class FlaskApp:
                 logger.info(f'Navigating to waypoint {i + 1}: ({target_x:.1f}, {target_y:.1f}, {target_z:.1f})')
 
                 # Navigate to waypoint using IMU-based position tracking with sensor safety
-                success = self._navigate_to_coordinate_imu_sensor_safe(target_x, target_y, main_app)
+                success = self._navigate_to_coordinate_imu_sensor_safe(target_x, target_y, main_app, generation)
 
                 if success:
                     logger.info(f'Successfully reached waypoint {i + 1}')
@@ -1120,7 +1182,7 @@ class FlaskApp:
         except Exception as e:
             logger.error(f'IMU waypoint navigation error: {str(e)}')
 
-    def _navigate_to_coordinate_imu_sensor_safe(self, target_x, target_y, main_app=None):
+    def _navigate_to_coordinate_imu_sensor_safe(self, target_x, target_y, main_app=None, generation=None):
         """Navigate to specific coordinate using IMU dead reckoning with sensor-based obstacle avoidance"""
         try:
             timeout = 30.0  # 30 second timeout per waypoint
@@ -1128,7 +1190,9 @@ class FlaskApp:
             tolerance = 0.2  # 20cm tolerance
             _replan_rate_limit = 0.0  # last replan timestamp
 
-            while time.time() - start_time < timeout:
+            if generation is None:
+                generation = self._estop_generation
+            while time.time() - start_time < timeout and generation == self._estop_generation:
                 # Get current position from IMU tracking
                 if main_app and hasattr(main_app, 'get_current_position'):
                     current_state = main_app.get_current_position()
@@ -1174,7 +1238,7 @@ class FlaskApp:
                     time.sleep(0.3)
                     path = self._replan_path(current_pos, target_x, target_y)
                     if path:
-                        self._execute_path(path, main_app)
+                        self._execute_path(path, main_app, generation)
                         continue
                     logger.warning("No viable path — aborting navigation")
                     return False
@@ -1207,7 +1271,7 @@ class FlaskApp:
                         time.sleep(0.3)
                         path = self._replan_path(current_pos, target_x, target_y)
                         if path:
-                            self._execute_path(path, main_app)
+                            self._execute_path(path, main_app, generation)
                             continue
                         logger.warning("No viable path — aborting navigation")
                         return False
@@ -1217,7 +1281,7 @@ class FlaskApp:
 
                     if self.mega:
                         logger.debug(f'Turning {turn_angle:.1f}° for {turn_time:.1f}s')
-                        self.mega.send_command_to_mega(turn_command)
+                        self._send_motion(turn_command, generation)
                         time.sleep(turn_time)
                         self.mega.send_command_to_mega('s')
                         time.sleep(0.5)  # Brief pause
@@ -1252,14 +1316,14 @@ class FlaskApp:
                         time.sleep(0.3)
                         path = self._replan_path(current_pos, target_x, target_y)
                         if path:
-                            self._execute_path(path, main_app)
+                            self._execute_path(path, main_app, generation)
                             continue
                         logger.warning("No viable path — aborting navigation")
                         return False
 
                     if self.mega:
                         logger.debug(f'Moving forward for {move_time:.1f}s (distance: {distance:.2f}m)')
-                        self.mega.send_command_to_mega('f')
+                        self._send_motion('f', generation)
                         time.sleep(move_time)
                         self.mega.send_command_to_mega('s')
                         time.sleep(0.5)  # Brief pause
@@ -1624,7 +1688,7 @@ class FlaskApp:
             logger.error("Replan error: %s", exc)
             return None
 
-    def _execute_path(self, path, main_app):
+    def _execute_path(self, path, main_app, generation):
         """Walk through *path* waypoints — turn → move for each segment.
 
         Returns *True* if all segments completed, *False* if blocked.
@@ -1633,6 +1697,8 @@ class FlaskApp:
             return False
 
         for i in range(1, len(path)):
+            if generation != self._estop_generation:
+                return False
             dx = path[i][0] - path[i - 1][0]
             dy = path[i][1] - path[i - 1][1]
             dist = math.sqrt(dx * dx + dy * dy)
@@ -1648,7 +1714,7 @@ class FlaskApp:
             if abs(turn_angle) > 5 and self.mega:
                 turn_cmd = 'y' if turn_angle > 0 else 't'
                 turn_time = min(abs(turn_angle) / 45.0, 2.0)
-                self.mega.send_command_to_mega(turn_cmd)
+                self._send_motion(turn_cmd, generation)
                 time.sleep(turn_time)
                 self.mega.send_command_to_mega('s')
                 time.sleep(0.3)
@@ -1661,7 +1727,7 @@ class FlaskApp:
 
             if dist > 0.2 and self.mega:
                 move_time = min(dist / 0.3, 3.0)
-                self.mega.send_command_to_mega('f')
+                self._send_motion('f', generation)
                 time.sleep(move_time)
                 self.mega.send_command_to_mega('s')
                 time.sleep(0.3)
@@ -1674,20 +1740,20 @@ class FlaskApp:
         return True
 
     def _run_continuous_command(self):
-        sim = None
-        while True:
-            with self._continuous_cmd_lock:
-                cmd = self._continuous_cmd
-            if not cmd or cmd == 's':
-                break
-            if self.simulation_mode:
-                if sim is None:
-                    from simulation_engine import get_engine
-                    sim = get_engine()
-                sim.step(cmd, 1.0 / 30.0)
-            elif self.mega:
-                self.mega.send_command_to_mega(cmd)
-            time.sleep(1.0 / 30.0)
+        """Repeat the active continuous command; sleeps on the condition when idle."""
+        with self._continuous_cond:
+            while True:
+                if self._continuous_cmd is None:
+                    self._continuous_cond.wait()
+                    continue
+                try:
+                    self._dispatch_command(self._continuous_cmd)
+                except Exception as e:
+                    logger.error(f'Continuous command failed: {e}')
+                    self._continuous_cmd = None
+                    self._try_estop_step('stop', lambda: self._dispatch_command('s'))
+                    continue
+                self._continuous_cond.wait(CONTINUOUS_PERIOD_S)
 
     def run(self, host=FLASK_HOST, port=FLASK_PORT, debug=FLASK_DEBUG):
         """Run the Flask application"""

@@ -4,6 +4,7 @@ import type { RobotPosition, SensorReadings } from '../types';
 import type * as THREE from 'three';
 
 export interface TwinState {
+  /** Millimetres / degrees. Renderer converts to metres. */
   position: RobotPosition;
   heading: number;
   sensors: SensorReadings;
@@ -11,7 +12,7 @@ export interface TwinState {
   tiltAngle: number;
   lifterHeight: number;
   connected: boolean;
-  mode: 'replay' | 'ifttt' | 'ai' | 'idle';
+  mode: 'replay' | 'ifttt' | 'ai' | 'idle' | 'simulation';
 }
 
 export interface Obstacle {

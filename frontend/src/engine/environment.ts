@@ -31,7 +31,7 @@ export function createEnvironment(scene: THREE.Scene) {
   const yMat = new THREE.MeshStandardMaterial({ color: 0x44ff44 });
   const yAxis = new THREE.Mesh(yGeo, yMat);
   yAxis.position.set(0, axisLen / 2, 0.005);
-  yAxis.rotation.x = Math.PI / 2;
+
   scene.add(yAxis);
 
   // Boundary walls (transparent)
@@ -46,17 +46,17 @@ export function createEnvironment(scene: THREE.Scene) {
   const wallHeight = 0.3;
 
   const walls = [
-    { x: 0, y: wallSize, rx: 0, ry: 0 },
-    { x: 0, y: -wallSize, rx: 0, ry: 0 },
-    { x: wallSize, y: 0, rx: 0, ry: Math.PI / 2 },
-    { x: -wallSize, y: 0, rx: 0, ry: Math.PI / 2 },
+    { x: 0, y: wallSize, rz: 0 },
+    { x: 0, y: -wallSize, rz: 0 },
+    { x: wallSize, y: 0, rz: Math.PI / 2 },
+    { x: -wallSize, y: 0, rz: Math.PI / 2 },
   ];
 
   walls.forEach((w) => {
     const geo = new THREE.PlaneGeometry(wallSize * 2, wallHeight);
     const wall = new THREE.Mesh(geo, wallMat);
     wall.position.set(w.x, w.y, wallHeight / 2);
-    wall.rotation.set(w.rx, w.ry, 0);
+    wall.rotation.set(Math.PI / 2, 0, w.rz);
     scene.add(wall);
   });
 }
@@ -66,13 +66,13 @@ export function createObstacleMesh(obstacle: Obstacle): THREE.Mesh {
 
   if (obstacle.type === 'cylinder') {
     geo = new THREE.CylinderGeometry(
-      obstacle.width / 2,
-      obstacle.width / 2,
-      obstacle.height,
+      obstacle.width * 0.0005,
+      obstacle.width * 0.0005,
+      obstacle.height * 0.001,
       16
     );
   } else {
-    geo = new THREE.BoxGeometry(obstacle.width, obstacle.height, obstacle.depth);
+    geo = new THREE.BoxGeometry(obstacle.width * 0.001, obstacle.depth * 0.001, obstacle.height * 0.001);
   }
 
   const mat = new THREE.MeshStandardMaterial({
@@ -83,7 +83,8 @@ export function createObstacleMesh(obstacle: Obstacle): THREE.Mesh {
   });
 
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(obstacle.x, obstacle.y, obstacle.depth / 2 || obstacle.height / 2);
+  mesh.position.set(obstacle.x * 0.001, obstacle.y * 0.001, obstacle.height * 0.0005);
+  if (obstacle.type === "cylinder") mesh.rotation.x = Math.PI / 2;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
@@ -95,11 +96,16 @@ export function updateObstacles(
   newObstacles: Obstacle[]
 ): THREE.Mesh[] {
   // Remove old
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
   oldMeshes.forEach((m) => {
-    scene.remove(m);
-    m.geometry.dispose();
-    (m.material as THREE.Material).dispose();
+    m.removeFromParent();
+    geometries.add(m.geometry);
+    for (const material of Array.isArray(m.material) ? m.material : [m.material]) materials.add(material);
   });
+
+  geometries.forEach(g => g.dispose());
+  materials.forEach(m => m.dispose());
 
   // Add new
   const newMeshes = newObstacles.map((obs) => {

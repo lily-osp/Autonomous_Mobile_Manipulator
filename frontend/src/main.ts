@@ -1,4 +1,4 @@
-// Main entry point — wires tabs, WebSocket, and components
+// Main entry point — wires tabs, SSE sensor stream, and components
 
 import { SensorSocket } from './websocket';
 import { initDashboard, destroyDashboard } from './components/dashboard';
@@ -6,12 +6,13 @@ import { initMovement, destroyMovement } from './components/movement';
 import { initManipulator, destroyManipulator } from './components/manipulator';
 import { initAutomations, destroyAutomations } from './components/automations';
 import { renderAiControl, destroyAiControl } from './components/ai-control';
-import { renderMap, destroyMap } from './components/map-view';
-import { initDigitalTwin, destroyDigitalTwin } from './components/digital-twin';
+import { destroyMap } from './components/map-view';
+import { initDigitalTwin, destroyDigitalTwin, getSimulationMode, stopPathFollowing, stopSimulationRobot } from './components/digital-twin';
 import { initTwinHud, destroyTwinHud } from './components/twin-hud';
 import { initTwinControls, destroyTwinControls } from './components/twin-controls';
 import { initSystem, destroySystem } from './components/system';
 import { emergencyStop } from './api';
+import { updateFromSensorData } from './state/twin-state';
 
 const socket = new SensorSocket();
 
@@ -67,19 +68,15 @@ function destroyTwinTab() {
 function switchTab(tab: Tab) {
   if (tab === activeTab) return;
 
-  // destroy old
   destroyFns[activeTab]();
 
-  // hide all panels
   TABS.forEach((t) => {
     const panel = document.getElementById(`tab-${t}`);
     if (panel) panel.classList.remove('active');
   });
 
-  // deactivate nav buttons
   document.querySelectorAll('.nav-item').forEach((btn) => btn.classList.remove('active'));
 
-  // activate new
   const panel = document.getElementById(`tab-${tab}`);
   if (panel) panel.classList.add('active');
 
@@ -88,13 +85,11 @@ function switchTab(tab: Tab) {
 
   activeTab = tab;
 
-  // init on every re-entry (destroyFns tear down resources)
   if (panel) {
     initFns[tab](panel);
   }
 }
 
-// Wire nav buttons
 document.querySelectorAll('.nav-item').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = (btn as HTMLElement).dataset.tab as Tab;
@@ -102,20 +97,27 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
   });
 });
 
-// Init default tab
 const defaultPanel = document.getElementById(`tab-${activeTab}`);
 if (defaultPanel) {
   initFns[activeTab](defaultPanel);
 }
 
-// Connect WebSocket
+// Sensor stream feeds the twin HUD/sensor state in real mode. Local client
+// simulation owns its own sensor state.
+socket.onSensorData((data) => {
+  if (getSimulationMode() === 'simulation') return;
+  updateFromSensorData(data);
+});
+
 socket.connect();
 
-// Emergency stop button
+// Header emergency stop: stop both the dashboard command stream and twin motion.
 const estopBtn = document.getElementById('emergency-stop');
 if (estopBtn) {
   estopBtn.addEventListener('click', async () => {
     estopBtn.classList.add('active');
+    stopPathFollowing();
+    stopSimulationRobot();
     try {
       await emergencyStop();
     } catch {
@@ -124,3 +126,9 @@ if (estopBtn) {
     setTimeout(() => estopBtn.classList.remove('active'), 1000);
   });
 }
+
+window.addEventListener('pagehide', () => {
+  stopPathFollowing();
+  stopSimulationRobot();
+  socket.destroy();
+});

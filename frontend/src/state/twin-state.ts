@@ -1,12 +1,11 @@
-// Shared digital twin state
+// Shared digital twin state. Position units are millimetres/degrees; the
+// renderer converts to metres at the Three.js boundary.
 
 import type { TwinState, Obstacle, Waypoint3D } from '../types/twin';
 import type { SensorData, RobotPosition } from '../types';
 
-const defaultState: TwinState = {
-  position: { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 },
-  heading: 0,
-  sensors: {
+function createDefaultSensors(): TwinState['sensors'] {
+  return {
     laser_left_front: 1500,
     laser_left_back: 1500,
     laser_right_front: 1500,
@@ -15,30 +14,47 @@ const defaultState: TwinState = {
     laser_back_right: 1500,
     ultra_front_left: 4000,
     ultra_front_right: 4000,
-    line_left: 1023,
-    line_center: 1023,
-    line_right: 1023,
+    line_left: 180,
+    line_center: 180,
+    line_right: 180,
     tf_luna_distance: 1500,
-  },
-  gripperOpen: true,
-  tiltAngle: 45,   // 45° = arm tilted forward 45°, clearly visible arm angle
-  lifterHeight: 50,
-  connected: false,
-  mode: 'idle',
-};
+  };
+}
 
-let state: TwinState = { ...defaultState };
+function createDefaultState(): TwinState {
+  return {
+    position: { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 },
+    heading: 0,
+    sensors: createDefaultSensors(),
+    gripperOpen: true,
+    tiltAngle: 45,
+    lifterHeight: 50,
+    connected: false,
+    mode: 'idle',
+  };
+}
+
+let state: TwinState = createDefaultState();
 let obstacles: Obstacle[] = [];
 let waypoints: Waypoint3D[] = [];
 let listeners: Array<(state: TwinState) => void> = [];
+
+function notify() {
+  listeners.forEach((fn) => fn(state));
+}
 
 export function getTwinState(): Readonly<TwinState> {
   return state;
 }
 
 export function updateTwinState(partial: Partial<TwinState>) {
-  state = { ...state, ...partial };
-  listeners.forEach((fn) => fn(state));
+  state = {
+    ...state,
+    ...partial,
+    sensors: partial.sensors ? { ...state.sensors, ...partial.sensors } : state.sensors,
+    position: partial.position ? { ...state.position, ...partial.position } : state.position,
+  };
+  notify();
 }
 
 export function updateFromSensorData(data: SensorData) {
@@ -58,10 +74,10 @@ export function updateFromSensorData(data: SensorData) {
       line_right: data.line_right,
       tf_luna_distance: data.tf_luna_distance,
     },
-    heading: data.imu_heading,
-    connected: data.mega_connected,
+    heading: data.imu_heading ?? state.heading,
+    connected: data.mega_connected ?? state.connected,
   };
-  listeners.forEach((fn) => fn(state));
+  notify();
 }
 
 export function updateRobotPosition(pos: RobotPosition) {
@@ -70,7 +86,7 @@ export function updateRobotPosition(pos: RobotPosition) {
     position: pos,
     heading: pos.yaw,
   };
-  listeners.forEach((fn) => fn(state));
+  notify();
 }
 
 export function onTwinStateChange(fn: (state: TwinState) => void): () => void {

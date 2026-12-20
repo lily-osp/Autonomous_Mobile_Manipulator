@@ -16,8 +16,8 @@ export interface TwinScene {
 }
 
 export function createScene(container: HTMLElement): TwinScene {
-  const width = container.clientWidth;
-  const height = container.clientHeight;
+  const width = Math.max(1, container.clientWidth);
+  const height = Math.max(1, container.clientHeight);
 
   // Renderer
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
@@ -102,13 +102,18 @@ export function createScene(container: HTMLElement): TwinScene {
   function loop(time: number) {
     if (!running) return;
     controls.update();
-    callbacks.forEach((fn) => fn(time));
+    for (const fn of [...callbacks]) {
+      if (!running) return;
+      fn(time);
+    }
+    if (!running) return;
     renderer.render(scene, camera);
-    rafId = requestAnimationFrame(loop);
+    if (running) rafId = requestAnimationFrame(loop);
   }
   rafId = requestAnimationFrame(loop);
 
   function animate(callback: (time: number) => void): () => void {
+    if (!running) return () => {};
     callbacks.push(callback);
     return () => {
       const idx = callbacks.indexOf(callback);
@@ -117,18 +122,42 @@ export function createScene(container: HTMLElement): TwinScene {
   }
 
   function resize() {
-    const w = container.clientWidth;
-    const h = container.clientHeight;
+    if (!running) return;
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
   }
 
+  window.addEventListener('resize', resize);
   function dispose() {
+    if (!running) return;
     running = false;
     cancelAnimationFrame(rafId);
-    renderer.dispose();
-    container.removeChild(renderer.domElement);
+    callbacks.length = 0;
+    window.removeEventListener('resize', resize);
+    controls.dispose();
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    scene.traverse(object => {
+      const renderable = object as THREE.Mesh;
+      if (renderable.geometry) geometries.add(renderable.geometry);
+      if (renderable.material) {
+        for (const mat of Array.isArray(renderable.material) ? renderable.material : [renderable.material]) {
+          materials.add(mat);
+          for (const value of Object.values(mat)) if (value instanceof THREE.Texture) textures.add(value);
+        }
+      }
+      if (object instanceof THREE.InstancedMesh) object.dispose();
+      if (object instanceof THREE.Light && 'shadow' in object)
+        (object as THREE.DirectionalLight).shadow?.dispose();
+    });
+    if (scene.background instanceof THREE.Texture) textures.add(scene.background);
+    if (scene.environment) textures.add(scene.environment);
+    geometries.forEach(g => g.dispose()); materials.forEach(m => m.dispose()); textures.forEach(t => t.dispose());
+    scene.clear(); renderer.dispose(); renderer.domElement.remove();
   }
 
   return { renderer, scene, camera, controls, ground, gridHelper, animate, resize, dispose };

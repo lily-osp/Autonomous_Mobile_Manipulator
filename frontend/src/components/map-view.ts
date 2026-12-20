@@ -1,9 +1,18 @@
 // Digital map — canvas-based robot position + waypoint + sensor + drawing + training
 
-import { fetchRobotPosition, fetchSensors, fetchPaths, fetchPath, fetchWaypointStatus, sendNavigationGoal } from '../api';
+import { fetchPaths, fetchPath, fetchWaypointStatus, sendNavigationGoal, createPath, addWaypointsToPath, stopRecording as apiStopRecording } from '../api';
 import type { RobotPosition, SensorReadings, MapWaypoint, SavedPath } from '../types';
-import { WorldState } from '../state/world-state';
-import { syncMapObstaclesToTwin } from './digital-twin';
+import {
+  WorldState,
+  MAP_GRID_WIDTH,
+  MAP_GRID_HEIGHT,
+  MAP_GRID_ORIGIN_X,
+  MAP_GRID_ORIGIN_Y,
+  MAP_GRID_RES_X,
+  MAP_GRID_RES_Y,
+} from '../state/world-state';
+import { syncMapObstaclesToTwin, getSimulationMode } from './digital-twin';
+import { SENSOR_MOUNTS, type SensorName } from '../engine/sensor-layout';
 
 let canvas: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
@@ -19,8 +28,12 @@ const SCALE = 60;
 let CENTER_X = 300;
 let CENTER_Y = 250;
 const ROBOT_SIZE = 16;
-const GRID_W = 60;
-const GRID_H = 50;
+const GRID_W = MAP_GRID_WIDTH;
+const GRID_H = MAP_GRID_HEIGHT;
+const GRID_ORIGIN_X = MAP_GRID_ORIGIN_X;
+const GRID_ORIGIN_Y = MAP_GRID_ORIGIN_Y;
+const GRID_RES_X = MAP_GRID_RES_X;
+const GRID_RES_Y = MAP_GRID_RES_Y;
 
 // --- Map mode ---
 type MapMode = 'navigate' | 'place-waypoint' | 'draw-wall' | 'draw-obstacle' | 'erase' | 'train';
@@ -42,8 +55,6 @@ let editingWaypoints: Array<{ x: number; y: number; heading: number }> = [];
 // --- Training / occupancy grid ---
 let occupancyGrid: Float32Array = new Float32Array(GRID_W * GRID_H);
 let trainingActive = false;
-let gridOriginX = 0;
-let gridOriginY = 0;
 
 function el(tag: string, cls?: string, text?: string): HTMLElement {
   const e = document.createElement(tag);
@@ -86,19 +97,19 @@ function drawGrid() {
 
 function drawOccupancyGrid() {
   if (!ctx || !canvas) return;
-  const cellW = SCALE;
-  const cellH = SCALE;
+  const cellWm = 10 / GRID_W;
+  const cellHm = 10 / GRID_H;
+  const cw = cellWm * SCALE;
+  const ch = cellHm * SCALE;
 
   for (let gy = 0; gy < GRID_H; gy++) {
     for (let gx = 0; gx < GRID_W; gx++) {
       const prob = occupancyGrid[gy * GRID_W + gx];
       if (prob <= 0.1) continue;
 
-      const wx = gridOriginX + gx;
-      const wy = gridOriginY + gy;
-      const [cx, cy] = worldToCanvas(wx / GRID_W * 10 - 5, wy / GRID_H * 10 - 5);
-      const cw = cellW / GRID_W * 10;
-      const ch = cellH / GRID_H * 10;
+      const wx = GRID_ORIGIN_X + (gx + 0.5) * cellWm;
+      const wy = GRID_ORIGIN_Y + (gy + 0.5) * cellHm;
+      const [cx, cy] = worldToCanvas(wx, wy);
 
       const intensity = Math.min(prob, 1);
       ctx.fillStyle = `rgba(250, 77, 86, ${0.15 + intensity * 0.6})`;
@@ -180,29 +191,55 @@ function drawWaypoints() {
   if (editingWaypoints.length > 0) drawWpList(editingWaypoints, true);
 }
 
+function sensorEndpointMeters(
+  key: SensorName,
+  distMm: number,
+  robotXm: number,
+  robotYm: number,
+  yawRad: number
+): { mx: number; my: number; hx: number; hy: number } | null {
+  const mount = SENSOR_MOUNTS[key];
+  if (!mount || !('bearingDeg' in mount)) return null;
+  const cosH = Math.cos(yawRad);
+  const sinH = Math.sin(yawRad);
+  const mx = robotXm + mount.x * cosH + mount.y * sinH;
+  const my = robotYm - mount.x * sinH + mount.y * cosH;
+  const bearingRad = (mount.bearingDeg * Math.PI) / 180;
+  const angle = yawRad + bearingRad;
+  const distM = Math.max(0, distMm) * 0.001;
+  return {
+    mx,
+    my,
+    hx: mx + Math.sin(angle) * distM,
+    hy: my + Math.cos(angle) * distM,
+  };
+}
+
 function drawSensorArcs() {
   if (!ctx) return;
-  const [rx, ry] = worldToCanvas(robotPos.x, robotPos.y);
   const yawRad = (robotPos.yaw * Math.PI) / 180;
 
-  const sensorDefs: Array<{ key: string; angle: number; range: number; color: string }> = [
-    { key: 'laser_left_front', angle: yawRad + Math.PI / 4, range: 50, color: 'rgba(66, 190, 101, 0.3)' },
-    { key: 'laser_right_front', angle: yawRad - Math.PI / 4, range: 50, color: 'rgba(66, 190, 101, 0.3)' },
-    { key: 'laser_left_back', angle: yawRad + (3 * Math.PI) / 4, range: 50, color: 'rgba(250, 77, 86, 0.3)' },
-    { key: 'laser_right_back', angle: yawRad - (3 * Math.PI) / 4, range: 50, color: 'rgba(250, 77, 86, 0.3)' },
-    { key: 'ultra_front_left', angle: yawRad + Math.PI / 8, range: 30, color: 'rgba(69, 137, 255, 0.25)' },
-    { key: 'ultra_front_right', angle: yawRad - Math.PI / 8, range: 30, color: 'rgba(69, 137, 255, 0.25)' },
+  const keys: SensorName[] = [
+    'laser_left_front', 'laser_left_back', 'laser_right_front', 'laser_right_back',
+    'laser_back_left', 'laser_back_right', 'ultra_front_left', 'ultra_front_right',
   ];
 
-  sensorDefs.forEach(def => {
-    const val = sensors[def.key as keyof SensorReadings];
-    if (val == null || val === 0) return;
-    const displayRange = Math.min(val, def.range) * 0.8;
-    if (displayRange < 5) return;
-    const arcStart = def.angle - 0.3;
-    const arcEnd = def.angle + 0.3;
-    ctx!.fillStyle = def.color; ctx!.beginPath(); ctx!.moveTo(rx, ry);
-    ctx!.arc(rx, ry, displayRange, -arcEnd, -arcStart); ctx!.closePath(); ctx!.fill();
+  keys.forEach((key) => {
+    const mount = SENSOR_MOUNTS[key];
+    if (!mount || !('maxRangeMm' in mount)) return;
+    const val = sensors[key as keyof SensorReadings];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return;
+    const endpoint = sensorEndpointMeters(key, val, robotPos.x, robotPos.y, yawRad);
+    if (!endpoint) return;
+    const [sx, sy] = worldToCanvas(endpoint.mx, endpoint.my);
+    const [hx, hy] = worldToCanvas(endpoint.hx, endpoint.hy);
+    const ratio = val / mount.maxRangeMm;
+    const color = ratio < 0.15 ? 'rgba(250, 77, 86, 0.7)' : ratio < 0.3 ? 'rgba(255, 160, 0, 0.6)' : 'rgba(66, 190, 101, 0.45)';
+    ctx!.strokeStyle = color;
+    ctx!.lineWidth = key.startsWith('ultra') ? 2 : 1.5;
+    ctx!.beginPath(); ctx!.moveTo(sx, sy); ctx!.lineTo(hx, hy); ctx!.stroke();
+    ctx!.fillStyle = color;
+    ctx!.beginPath(); ctx!.arc(hx, hy, key.startsWith('ultra') ? 3 : 2, 0, Math.PI * 2); ctx!.fill();
   });
 }
 
@@ -210,11 +247,12 @@ function drawRobot() {
   if (!ctx) return;
   const [rx, ry] = worldToCanvas(robotPos.x, robotPos.y);
   const yawRad = (robotPos.yaw * Math.PI) / 180;
-  ctx.save(); ctx.translate(rx, ry); ctx.rotate(-yawRad);
+  // Canvas +Y is up; heading 0 faces +Y and positive yaw turns clockwise.
+  ctx.save(); ctx.translate(rx, ry); ctx.rotate(yawRad);
   ctx.fillStyle = wpStatus.recording ? '#f1c21b' : (wpStatus.replaying ? '#42be65' : '#0f62fe');
   ctx.beginPath(); ctx.roundRect(-ROBOT_SIZE / 2, -ROBOT_SIZE / 2, ROBOT_SIZE, ROBOT_SIZE, 3); ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(ROBOT_SIZE / 2, 0);
-  ctx.lineTo(ROBOT_SIZE / 2 - 6, -4); ctx.lineTo(ROBOT_SIZE / 2 - 6, 4); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(0, -ROBOT_SIZE / 2 - 2);
+  ctx.lineTo(-4, -ROBOT_SIZE / 2 + 5); ctx.lineTo(4, -ROBOT_SIZE / 2 + 5); ctx.closePath(); ctx.fill();
   ctx.restore();
   ctx.fillStyle = '#ccc'; ctx.font = '10px IBM Plex Mono';
   ctx.fillText(`(${robotPos.x.toFixed(2)}, ${robotPos.y.toFixed(2)})`, rx + ROBOT_SIZE, ry - ROBOT_SIZE);
@@ -238,44 +276,40 @@ function trainFromSensors() {
   const hy = robotPos.y;
   const yawRad = (robotPos.yaw * Math.PI) / 180;
 
-  const sensorDefs = [
-    { key: 'laser_left_front', angle: yawRad + Math.PI / 4, dist: sensors.laser_left_front },
-    { key: 'laser_right_front', angle: yawRad - Math.PI / 4, dist: sensors.laser_right_front },
-    { key: 'laser_left_back', angle: yawRad + (3 * Math.PI) / 4, dist: sensors.laser_left_back },
-    { key: 'laser_right_back', angle: yawRad - (3 * Math.PI) / 4, dist: sensors.laser_right_back },
-    { key: 'ultra_front_left', angle: yawRad + Math.PI / 8, dist: sensors.ultra_front_left },
-    { key: 'ultra_front_right', angle: yawRad - Math.PI / 8, dist: sensors.ultra_front_right },
+  const keys: SensorName[] = [
+    'laser_left_front', 'laser_left_back', 'laser_right_front', 'laser_right_back',
+    'laser_back_left', 'laser_back_right', 'ultra_front_left', 'ultra_front_right',
   ];
 
-  sensorDefs.forEach((s) => {
-    if (s.dist == null || s.dist <= 0) return;
-    const hitX = hx + Math.cos(s.angle) * s.dist * 0.001;
-    const hitY = hy + Math.sin(s.angle) * s.dist * 0.001;
+  keys.forEach((key) => {
+    const mount = SENSOR_MOUNTS[key];
+    if (!mount || !('maxRangeMm' in mount)) return;
+    const distMm = sensors[key as keyof SensorReadings];
+    if (typeof distMm !== 'number' || !Number.isFinite(distMm) || distMm <= 0) return;
+    const endpoint = sensorEndpointMeters(key, distMm, hx, hy, yawRad);
+    if (!endpoint) return;
 
-    // Mark hit point as occupied
-    markOccupied(hitX, hitY);
+    markOccupied(endpoint.hx, endpoint.hy);
 
-    // Mark cells along ray as free
-    const steps = Math.ceil(s.dist * 0.001 * SCALE / 2);
+    const steps = Math.max(1, Math.ceil(distMm * 0.001 * SCALE / 2));
     for (let i = 0; i < steps; i++) {
       const t = i / steps;
-      const fx = hx + (hitX - hx) * t;
-      const fy = hy + (hitY - hy) * t;
-      markFree(fx, fy);
+      markFree(endpoint.mx + (endpoint.hx - endpoint.mx) * t, endpoint.my + (endpoint.hy - endpoint.my) * t);
     }
   });
 
-  // Mark cells around robot as free
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
       markFree(hx + dx * 0.1, hy + dy * 0.1);
     }
   }
+
+  publishOccupancyGrid();
 }
 
 function worldToGrid(wx: number, wy: number): [number, number] | null {
-  const gx = Math.floor((wx + 5) / 10 * GRID_W);
-  const gy = Math.floor((wy + 5) / 10 * GRID_H);
+  const gx = Math.floor((wx - GRID_ORIGIN_X) / GRID_RES_X);
+  const gy = Math.floor((wy - GRID_ORIGIN_Y) / GRID_RES_Y);
   if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) return null;
   return [gx, gy];
 }
@@ -286,7 +320,6 @@ function markOccupied(wx: number, wy: number) {
   const [gx, gy] = cell;
   const idx = gy * GRID_W + gx;
   occupancyGrid[idx] = Math.min(occupancyGrid[idx] + 0.15, 1);
-  WorldState.setOccupancyCell(gx, gy, occupancyGrid[idx] > 0.5);
 }
 
 function markFree(wx: number, wy: number) {
@@ -295,18 +328,18 @@ function markFree(wx: number, wy: number) {
   const [gx, gy] = cell;
   const idx = gy * GRID_W + gx;
   occupancyGrid[idx] = Math.max(occupancyGrid[idx] - 0.05, 0);
-  WorldState.setOccupancyCell(gx, gy, occupancyGrid[idx] > 0.5);
 }
 
-function syncOccupancyGridToWorld() {
-  for (let gy = 0; gy < GRID_H; gy++) {
-    for (let gx = 0; gx < GRID_W; gx++) {
-      const idx = gy * GRID_W + gx;
-      if (idx < occupancyGrid.length) {
-        WorldState.setOccupancyCell(gx, gy, occupancyGrid[idx] > 0.5);
-      }
-    }
-  }
+function publishOccupancyGrid() {
+  WorldState.update('map-view', {
+    occupancyGrid: occupancyGrid.slice(),
+    gridWidth: GRID_W,
+    gridHeight: GRID_H,
+    gridOriginX: GRID_ORIGIN_X,
+    gridOriginY: GRID_ORIGIN_Y,
+    gridResolutionX: GRID_RES_X,
+    gridResolutionY: GRID_RES_Y,
+  });
 }
 
 export function getOccupancyGrid() { return occupancyGrid; }
@@ -335,13 +368,18 @@ async function saveWaypointPath() {
   const name = prompt('Name for this path:', `Path ${Date.now() % 100000}`);
   if (!name) return;
   try {
-    const { createPath, addWaypointsToPath, fetchPaths } = await import('../api');
-    const { path_id } = await createPath(name, 'Created from map planner');
-    await addWaypointsToPath(path_id, wps);
+    const res = await createPath(name, 'Created from map planner');
+    if (!res.success || !res.path_id) throw new Error('Failed to create path');
+    try {
+      await addWaypointsToPath(res.path_id, wps);
+    } finally {
+      await apiStopRecording().catch(() => {});
+    }
     editingWaypoints = [];
     render();
     updateSaveBtn();
     const { paths } = await fetchPaths();
+    allPaths = paths;
     const select = document.getElementById('map-path-select') as HTMLSelectElement | null;
     if (select) {
       select.innerHTML = '';
@@ -390,7 +428,10 @@ function setupDrawing(canvasEl: HTMLCanvasElement) {
         const d = Math.sqrt(dx * dx + dy * dy);
         if (d < minDist) { minDist = d; minIdx = i; }
       });
-      if (minIdx >= 0) drawnElements.splice(minIdx, 1);
+      if (minIdx >= 0) {
+        drawnElements.splice(minIdx, 1);
+        syncDrawnElementsToWorld();
+      }
       render();
       return;
     }
@@ -432,13 +473,19 @@ function setupDrawing(canvasEl: HTMLCanvasElement) {
 function syncDrawnElementsToWorld() {
   const obstacles = drawnElements
     .filter((e) => e.type === 'obstacle' || e.type === 'wall')
-    .map((e) => ({
-      x: ((e.x1 + e.x2) / 2) * 1000,
-      y: ((e.y1 + e.y2) / 2) * 1000,
-      width: Math.abs(e.x1 - e.x2) * 1000,
-      height: 300,
-      depth: Math.abs(e.y1 - e.y2) * 1000,
-    }));
+    .map((e) => {
+      const widthM = Math.abs(e.x1 - e.x2);
+      const depthM = Math.abs(e.y1 - e.y2);
+      const isWall = e.type === 'wall';
+      const thicknessM = isWall ? Math.max(e.width, 0.05) : 0;
+      return {
+        x: ((e.x1 + e.x2) / 2) * 1000,
+        y: ((e.y1 + e.y2) / 2) * 1000,
+        width: Math.max(widthM, thicknessM, 0.05) * 1000,
+        height: 300,
+        depth: Math.max(depthM, thicknessM, 0.05) * 1000,
+      };
+    });
   WorldState.removeAllObstacles();
   obstacles.forEach((o) => WorldState.addObstacle(o));
   WorldState.update('map-draw', {
@@ -450,28 +497,12 @@ function syncDrawnElementsToWorld() {
 // --- Polling ---
 async function pollData(): Promise<void> {
   try {
-    const [posResp, sens, status] = await Promise.all([
-      fetchRobotPosition().catch(() => null),
-      fetchSensors().catch(() => ({} as Partial<SensorReadings>)),
-      fetchWaypointStatus().catch(() => wpStatus),
-    ]);
-    if (posResp && posResp.success) {
-      robotPos = {
-        x: posResp.position.x, y: posResp.position.y, z: posResp.position.z,
-        roll: posResp.orientation.roll, pitch: posResp.orientation.pitch, yaw: posResp.orientation.yaw,
-      };
-      WorldState.update('real', {
-        robotPosition: { x: posResp.position.x, y: posResp.position.y, heading: posResp.orientation.yaw },
-        robotPosition3D: posResp.position,
-      });
-    }
-    sensors = sens;
-    WorldState.update('real', { sensors });
+    const status = await fetchWaypointStatus().catch(() => wpStatus);
     wpStatus = { ...wpStatus, ...status };
-    if (trainingActive) {
-      trainFromSensors();
-      syncOccupancyGridToWorld();
-    }
+    const posBadge = document.getElementById('map-pos-badge');
+    if (posBadge) posBadge.textContent = `Pos: ${robotPos.x.toFixed(2)}, ${robotPos.y.toFixed(2)}`;
+    const recBadge = document.getElementById('map-rec-badge');
+    if (recBadge) recBadge.textContent = wpStatus.recording ? 'RECORDING' : wpStatus.replaying ? 'REPLAY' : 'IDLE';
   } catch { /* silent */ }
   render();
 }
@@ -501,13 +532,14 @@ async function refreshPathList(): Promise<void> {
 }
 
 function setMode(newMode: MapMode) {
-  mapMode = newMode;
-  canvas!.style.cursor = newMode === 'navigate' ? 'default' :
-    newMode === 'erase' ? 'crosshair' : 'crosshair';
   if (newMode !== 'place-waypoint' && editingWaypoints.length > 0) {
     if (!confirm('Discard unsaved waypoints?')) return;
     editingWaypoints = [];
     render();
+  }
+  mapMode = newMode;
+  if (canvas) {
+    canvas.style.cursor = newMode === 'navigate' ? 'default' : 'crosshair';
   }
   updateModeUI();
   const saveBtn = document.getElementById('map-save-path') as HTMLButtonElement | null;
@@ -531,45 +563,37 @@ function updateModeUI() {
 }
 
 function setupWorldStateSubscription() {
-  let lastSimTs = 0;
   WorldState.subscribe('map-view', (state) => {
     if (!state.robotPosition3D) return;
     const isSim = state.source === 'sim';
     const isReal = state.source === 'real';
+    if (!isSim && !isReal) return;
+    if (isReal && getSimulationMode() === 'simulation') return;
+
+    // Both sim and real publish twin positions in millimetres; map uses metres.
     const px = state.robotPosition3D.x;
     const py = state.robotPosition3D.y;
-
-    // Sim source: convert mm→m. Real source: already in meters.
-    if (isSim) {
-      lastSimTs = state.timestamp;
-      robotPos = {
-        x: px * 0.001, y: py * 0.001,
-        z: state.robotPosition3D.z * 0.001,
-        roll: state.robotPosition3D.roll,
-        pitch: state.robotPosition3D.pitch,
-        yaw: state.robotPosition3D.yaw ?? state.robotPosition.heading,
-      };
-      if (state.sensors && Object.keys(state.sensors).length > 0) {
-        sensors = state.sensors as Partial<SensorReadings>;
-      }
-      render();
-    } else if (isReal && state.timestamp > lastSimTs && (px !== 0 || py !== 0)) {
-      // Real source: only accept non-zero positions (avoid 0,0 from sim backend)
-      robotPos = {
-        x: px, y: py, z: state.robotPosition3D.z,
-        roll: state.robotPosition3D.roll,
-        pitch: state.robotPosition3D.pitch,
-        yaw: state.robotPosition3D.yaw ?? state.robotPosition.heading,
-      };
-      if (state.sensors && Object.keys(state.sensors).length > 0) {
-        sensors = state.sensors as Partial<SensorReadings>;
-      }
-      render();
+    const scale = 0.001;
+    robotPos = {
+      x: px * scale,
+      y: py * scale,
+      z: state.robotPosition3D.z * scale,
+      roll: state.robotPosition3D.roll,
+      pitch: state.robotPosition3D.pitch,
+      yaw: state.robotPosition3D.yaw ?? state.robotPosition.heading,
+    };
+    if (state.sensors && Object.keys(state.sensors).length > 0) {
+      sensors = state.sensors as Partial<SensorReadings>;
     }
+    if (trainingActive) {
+      trainFromSensors();
+    }
+    render();
   });
 }
 
 export function renderMap(container: HTMLElement): void {
+  destroyMap();
   container.innerHTML = '';
 
   const header = el('div', 'map-header');
@@ -681,4 +705,7 @@ export function destroyMap(): void {
   drawStart = null;
   lastMouse = null;
   editingWaypoints = [];
+  drawnElements = [];
+  canvas = null;
+  ctx = null;
 }

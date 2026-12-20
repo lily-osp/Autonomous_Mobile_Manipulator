@@ -1,7 +1,4 @@
-// Playback engine — load, play, pause, scrub, speed control
-
-import type { Recording, RecordingFrame } from './recording';
-import type { TwinState } from '../types/twin';
+import { validateRecording, type Recording, type RecordingFrame } from './recording';
 
 export type PlaybackState = 'idle' | 'playing' | 'paused';
 
@@ -16,125 +13,79 @@ export interface PlaybackProgress {
 }
 
 export class PlaybackEngine {
-  private recording: Recording | null = null;
-  private playbackState: PlaybackState = 'idle';
-  private frameIndex = 0;
-  private elapsed = 0;
-  private speed = 1;
-  private lastTick = 0;
-  private animFrame = 0;
-  private onFrame: ((frame: RecordingFrame, progress: PlaybackProgress) => void) | null = null;
-  private onComplete: (() => void) | null = null;
-
+  private recording: Recording | null=null;
+  private playbackState: PlaybackState='idle';
+  private frameIndex=0;
+  private elapsed=0;
+  private speed=1;
+  private lastTick=0;
+  private animFrame: number | null=null;
+  private onFrame: ((frame: RecordingFrame,progress: PlaybackProgress)=>void) | null=null;
+  private onComplete: (()=>void) | null=null;
   load(recording: Recording) {
-    this.stop();
-    this.recording = recording;
-    this.frameIndex = 0;
-    this.elapsed = 0;
+    const valid=validateRecording(recording);
+    if (!valid) throw new TypeError('Invalid recording');
+    this.stop(); this.recording=valid;
   }
-
-  play(onFrame: (frame: RecordingFrame, progress: PlaybackProgress) => void, onComplete?: () => void) {
+  play(onFrame: (frame: RecordingFrame,progress: PlaybackProgress)=>void,onComplete?: ()=>void) {
     if (!this.recording) return;
-    this.onFrame = onFrame;
-    this.onComplete = onComplete || null;
-    this.playbackState = 'playing';
-    this.lastTick = performance.now();
-    this.tick();
+    this.onFrame=onFrame; this.onComplete=onComplete ?? null;
+    if (this.playbackState==='playing') return;
+    if (this.elapsed>=this.recording.duration) {this.elapsed=0;this.frameIndex=0;}
+    this.start();
   }
-
+  private start() {
+    if (!this.recording || this.playbackState==='playing') return;
+    this.playbackState='playing'; this.lastTick=performance.now(); this.tick();
+  }
   pause() {
-    this.playbackState = 'paused';
-    cancelAnimationFrame(this.animFrame);
+    if (this.playbackState!=='playing') return;
+    this.playbackState='paused'; this.cancel();
   }
-
-  resume() {
-    if (!this.recording) return;
-    this.playbackState = 'playing';
-    this.lastTick = performance.now();
-    this.tick();
-  }
-
+  resume() { if(this.playbackState==='paused') this.start(); }
+  private cancel() { if(this.animFrame!==null) cancelAnimationFrame(this.animFrame); this.animFrame=null; }
   stop() {
-    this.playbackState = 'idle';
-    cancelAnimationFrame(this.animFrame);
-    this.frameIndex = 0;
-    this.elapsed = 0;
-    this.onFrame = null;
-    this.onComplete = null;
+    this.cancel(); this.playbackState='idle'; this.frameIndex=0; this.elapsed=0; this.onFrame=null; this.onComplete=null;
   }
-
   seek(timeMs: number) {
+    if (!Number.isFinite(timeMs)) throw new RangeError('Invalid seek time');
     if (!this.recording) return;
-    // Find closest frame
-    const idx = this.recording.frames.findIndex((f) => f.t >= timeMs);
-    this.frameIndex = idx >= 0 ? idx : this.recording.frames.length - 1;
-    this.elapsed = timeMs;
+    this.elapsed=Math.max(0,Math.min(this.recording.duration,timeMs)); this.frameIndex=0;
+    this.advance(); this.lastTick=performance.now(); this.emit();
   }
-
   seekPercent(pct: number) {
-    if (!this.recording) return;
-    this.seek(pct * this.recording.duration);
+    if (!Number.isFinite(pct)) throw new RangeError('Invalid seek percentage');
+    if (this.recording) this.seek(Math.max(0,Math.min(1,pct))*this.recording.duration);
   }
-
-  setSpeed(speed: number) {
-    this.speed = Math.max(0.25, Math.min(4, speed));
-  }
-
-  getSpeed(): number {
-    return this.speed;
-  }
-
+  setSpeed(speed: number) { if(Number.isFinite(speed)) this.speed=Math.max(0.25,Math.min(4,speed)); }
+  getSpeed() { return this.speed; }
+  getState() { return this.playbackState; }
   getProgress(): PlaybackProgress {
-    if (!this.recording) {
-      return { state: 'idle', currentTime: 0, totalTime: 0, frameIndex: 0, totalFrames: 0, speed: this.speed, progress: 0 };
-    }
-    return {
-      state: this.playbackState,
-      currentTime: this.elapsed,
-      totalTime: this.recording.duration,
-      frameIndex: this.frameIndex,
-      totalFrames: this.recording.frames.length,
-      speed: this.speed,
-      progress: this.recording.duration > 0 ? this.elapsed / this.recording.duration : 0,
-    };
+    const duration=this.recording?.duration ?? 0;
+    return {state:this.playbackState,currentTime:this.elapsed,totalTime:duration,frameIndex:this.frameIndex,
+      totalFrames:this.recording?.frames.length ?? 0,speed:this.speed,progress:duration>0?this.elapsed/duration:0};
   }
-
-  getState(): PlaybackState {
-    return this.playbackState;
+  private advance() {
+    const frames=this.recording!.frames;
+    while(this.frameIndex+1<frames.length && frames[this.frameIndex+1].t<=this.elapsed) this.frameIndex++;
   }
-
-  private tick = () => {
-    if (this.playbackState !== 'playing' || !this.recording) return;
-
-    const now = performance.now();
-    const dt = (now - this.lastTick) * this.speed;
-    this.lastTick = now;
-    this.elapsed += dt;
-
-    const frames = this.recording.frames;
-
-    // Advance frame index
-    while (this.frameIndex < frames.length - 1 && frames[this.frameIndex].t < this.elapsed) {
-      this.frameIndex++;
-    }
-
-    if (this.frameIndex >= frames.length - 1) {
-      // Playback complete
-      this.playbackState = 'idle';
-      const lastFrame = frames[frames.length - 1];
-      this.onFrame?.(lastFrame, this.getProgress());
-      this.onComplete?.();
-      return;
-    }
-
-    const frame = frames[this.frameIndex];
-    this.onFrame?.(frame, this.getProgress());
-
-    this.animFrame = requestAnimationFrame(this.tick);
+  private emit() {
+    const frame=this.recording?.frames[this.frameIndex];
+    if(frame) this.onFrame?.({...frame,sensors:{...frame.sensors}},this.getProgress());
+  }
+  private tick=()=>{
+    this.animFrame=null;
+    if(this.playbackState!=='playing' || !this.recording) return;
+    const now=performance.now(); this.elapsed=Math.min(this.recording.duration,this.elapsed+Math.max(0,now-this.lastTick)*this.speed);
+    this.lastTick=now; this.advance();
+    const complete=this.elapsed>=this.recording.duration || this.recording.frames.length===0;
+    if(complete) this.playbackState='idle';
+    this.emit();
+    if(complete) { this.onComplete?.(); return; }
+    if(this.playbackState==='playing' && this.animFrame===null) this.animFrame=requestAnimationFrame(this.tick);
   };
 }
 
-// Analysis utilities
 export interface PlaybackAnalysis {
   totalDistance: number;      // mm
   totalTime: number;         // ms
@@ -145,49 +96,22 @@ export interface PlaybackAnalysis {
 }
 
 export function analyzeRecording(recording: Recording): PlaybackAnalysis {
-  const frames = recording.frames;
-  if (frames.length < 2) {
-    return { totalDistance: 0, totalTime: 0, avgSpeed: 0, maxSpeed: 0, turns: 0, sensorMinima: {} };
-  }
-
-  let totalDist = 0;
-  let maxSpeed = 0;
-  let turns = 0;
-  const sensorMinima: Record<string, number> = {};
-
-  for (let i = 1; i < frames.length; i++) {
-    const dx = frames[i].x - frames[i - 1].x;
-    const dy = frames[i].y - frames[i - 1].y;
-    totalDist += Math.sqrt(dx * dx + dy * dy);
-
-    const dt = (frames[i].t - frames[i - 1].t) / 1000;
-    if (dt > 0) {
-      const speed = Math.sqrt(dx * dx + dy * dy) / dt;
-      maxSpeed = Math.max(maxSpeed, speed);
+  const valid=validateRecording(recording);
+  if (!valid) throw new TypeError('Invalid recording');
+  const frames=valid.frames,sensorMinima: Record<string,number>={};
+  let totalDist=0,maxSpeed=0,turnAngle=0;
+  for (let i=0;i<frames.length;i++) {
+    for (const [key,value] of Object.entries(frames[i].sensors)) {
+      if (Number.isFinite(value)) sensorMinima[key]=Math.min(sensorMinima[key] ?? Infinity,value);
     }
-
-    const dHeading = Math.abs(frames[i].heading - frames[i - 1].heading);
-    if (dHeading > 10 && dHeading < 350) turns++;
-
-    // Track sensor minima
-    Object.keys(frames[i].sensors).forEach((key) => {
-      const val = (frames[i].sensors as unknown as Record<string, number>)[key];
-      if (typeof val === 'number') {
-        if (!(key in sensorMinima) || val < sensorMinima[key]) {
-          sensorMinima[key] = val;
-        }
-      }
-    });
+    if(i===0) continue;
+    const prev=frames[i-1],curr=frames[i],distance=Math.hypot(curr.x-prev.x,curr.y-prev.y);
+    totalDist+=distance;
+    const dt=(curr.t-prev.t)/1000; if(dt>0) maxSpeed=Math.max(maxSpeed,distance/dt);
+    turnAngle+=Math.abs(((curr.heading-prev.heading)%360+540)%360-180);
   }
-
-  const duration = frames[frames.length - 1].t - frames[0].t;
-
-  return {
-    totalDistance: Math.round(totalDist),
-    totalTime: duration,
-    avgSpeed: duration > 0 ? Math.round(totalDist / (duration / 1000)) : 0,
-    maxSpeed: Math.round(maxSpeed),
-    turns,
-    sensorMinima,
-  };
+  // One turn is 90 degrees of accumulated absolute wrapped heading change.
+  const duration=frames.length>0?frames[frames.length-1].t-frames[0].t:0;
+  return {totalDistance:Math.round(totalDist),totalTime:duration,avgSpeed:duration>0?Math.round(totalDist*1000/duration):0,
+    maxSpeed:Math.round(maxSpeed),turns:Math.floor(turnAngle/90),sensorMinima};
 }

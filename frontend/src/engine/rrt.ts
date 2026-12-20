@@ -1,12 +1,5 @@
-// RRT* (Rapidly-exploring Random Tree Star) path planner.
-//
-// All coordinates in mm.  Works with the PhysicsEngine obstacle set.
-// Returns a collision-free path from start to goal, or null if no path
-// found within the iteration budget.
-
 import type { Obstacle } from '../types/twin';
-
-// ── Config ────────────────────────────────────────────────────────────────
+import { collidesAt, segmentCollides, ARENA_HALF_SIZE } from './collision';
 
 export interface RRTConfig {
   maxIterations: number;     // tree expansion attempts
@@ -30,7 +23,7 @@ const DEFAULT_CONFIG: RRTConfig = {
 
 export interface Point { x: number; y: number; }
 
-interface RRTNode {
+export interface RRTNode {
   x: number;
   y: number;
   parent: number | null;
@@ -42,238 +35,79 @@ export interface RRTResult {
   tree: RRTNode[];        // full tree for visualisation
   reached: boolean;       // did we reach the goal?
   iterations: number;
+  reason?: string;
 }
 
-// ── Main planner ──────────────────────────────────────────────────────────
-
-export function planRRT(
-  start: Point,
-  goal: Point,
-  obstacles: Obstacle[],
-  cfg?: Partial<RRTConfig>,
-): RRTResult {
+export function planRRT(start: Point, goal: Point, obstacles: Obstacle[], cfg?: Partial<RRTConfig>): RRTResult {
   const c = { ...DEFAULT_CONFIG, ...cfg };
-
-  const tree: RRTNode[] = [{ x: start.x, y: start.y, parent: null, cost: 0 }];
-
-  // Spatial index — simple grid for fast nearest-neighbour (sufficient <5000 nodes)
-  const cellSize = c.nearbyRadius * 2;
-  const grid = new Map<string, number[]>();
-
-  function cellKey(x: number, y: number): string {
-    return `${Math.floor(x / cellSize)},${Math.floor(y / cellSize)}`;
-  }
-
-  function insertNode(idx: number, n: RRTNode) {
-    const key = cellKey(n.x, n.y);
-    const arr = grid.get(key);
-    if (arr) arr.push(idx); else grid.set(key, [idx]);
-  }
-
-  function nearbyKeys(x: number, y: number): number[] {
-    const cx = Math.floor(x / cellSize);
-    const cy = Math.floor(y / cellSize);
-    const ids: number[] = [];
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const arr = grid.get(`${cx + dx},${cy + dy}`);
-        if (arr) ids.push(...arr);
-      }
-    }
-    return ids;
-  }
-
-  insertNode(0, tree[0]);
-
-  // Precompute inflated obstacle bounds (robot centre forbidden zone)
-  const inflated = obstacles.map((o) => ({
-    minX: o.x - o.width  / 2 - c.robotRadius,
-    maxX: o.x + o.width  / 2 + c.robotRadius,
-    minY: o.y - o.depth  / 2 - c.robotRadius,
-    maxY: o.y + o.depth  / 2 + c.robotRadius,
-  }));
-
-  function collides(x: number, y: number): boolean {
-    for (const o of inflated) {
-      if (x > o.minX && x < o.maxX && y > o.minY && y < o.maxY) return true;
-    }
-    return false;
-  }
-
-  function segmentCollides(ax: number, ay: number, bx: number, by: number): boolean {
-    const dx = bx - ax;
-    const dy = by - ay;
-    const len = Math.sqrt(dx * dx + dy * dy);
-    const steps = Math.max(1, Math.ceil(len / (c.stepSize / 2)));
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      if (collides(ax + dx * t, ay + dy * t)) return true;
-    }
-    return false;
-  }
-
-  function dist(a: Point, b: Point): number {
-    const dx = a.x - b.x;
-    const dy = a.y - b.y;
-    return Math.sqrt(dx * dx + dy * dy);
-  }
-
-  let goalIdx = -1;
-
-  for (let iter = 0; iter < c.maxIterations; iter++) {
-    // ── 1. Sample ──
-    let sample: Point;
-    if (Math.random() < c.goalBias) {
-      sample = goal;
-    } else {
-      sample = {
-        x: (Math.random() - 0.5) * 10000,
-        y: (Math.random() - 0.5) * 10000,
-      };
-    }
-
-    // ── 2. Nearest ──
-    let nearestIdx = 0;
-    let nearestDist = Infinity;
-    const candidates = nearbyKeys(sample.x, sample.y);
-    for (const idx of candidates.length > 0 ? candidates : Array.from({ length: tree.length }, (_, i) => i)) {
-      const d = dist(tree[idx], sample);
-      if (d < nearestDist) {
-        nearestDist = d;
-        nearestIdx = idx;
-      }
-    }
-
-    // ── 3. Steer ──
-    const nearest = tree[nearestIdx];
-    let steerDist = nearestDist;
-    let newX = sample.x;
-    let newY = sample.y;
-    if (steerDist > c.stepSize) {
-      const ratio = c.stepSize / steerDist;
-      newX = nearest.x + (sample.x - nearest.x) * ratio;
-      newY = nearest.y + (sample.y - nearest.y) * ratio;
-      steerDist = c.stepSize;
-    }
-
-    // ── 4. Collision check ──
-    if (collides(newX, newY)) continue;
-    if (segmentCollides(nearest.x, nearest.y, newX, newY)) continue;
-
-    // ── 5. Choose best parent (RRT* rewiring) ──
-    const nearby = nearbyKeys(newX, newY);
-    let bestParent = nearestIdx;
-    let bestCost = nearest.cost + steerDist;
-
-    for (const idx of nearby) {
-      const n = tree[idx];
-      const d = dist(n, { x: newX, y: newY });
-      const candidateCost = n.cost + d;
-      if (candidateCost < bestCost && !segmentCollides(n.x, n.y, newX, newY)) {
-        bestParent = idx;
-        bestCost = candidateCost;
-      }
-    }
-
-    const newIdx = tree.length;
-    tree.push({ x: newX, y: newY, parent: bestParent, cost: bestCost });
-    insertNode(newIdx, tree[newIdx]);
-
-    // ── 6. Rewire nearby nodes through new node ──
-    for (const idx of nearby) {
-      if (idx === bestParent) continue;
-      const n = tree[idx];
-      const d = dist({ x: newX, y: newY }, n);
-      const altCost = bestCost + d;
-      if (altCost < n.cost && !segmentCollides(newX, newY, n.x, n.y)) {
-        n.parent = newIdx;
-        n.cost = altCost;
-      }
-    }
-
-    // ── 7. Goal check ──
-    if (dist({ x: newX, y: newY }, goal) <= c.goalTolerance) {
-      goalIdx = newIdx;
-      break;
-    }
-  }
-
-  // ── Extract path ──
-  if (goalIdx < 0) {
-    // Try to find closest node to goal as a partial result
-    let closestIdx = 0;
-    let closestDist = Infinity;
-    for (let i = 0; i < tree.length; i++) {
-      const d = dist(tree[i], goal);
-      if (d < closestDist) {
-        closestDist = d;
-        closestIdx = i;
-      }
-    }
-    // Only return partial path if reasonably close
-    if (closestDist < c.goalTolerance * 3) {
-      goalIdx = closestIdx;
-    } else {
-      return { path: [], tree, reached: false, iterations: c.maxIterations };
-    }
-  }
-
-  const path: Point[] = [];
-  let idx: number | null = goalIdx;
-  while (idx !== null) {
-    const node: RRTNode = tree[idx];
-    path.unshift({ x: node.x, y: node.y });
-    idx = node.parent;
-  }
-
-  // Simplify: remove collinear waypoints that don't improve path
-  const simplified = simplifyPath(path, c);
-
-  return {
-    path: simplified,
-    tree,
-    reached: dist(tree[goalIdx], goal) <= c.goalTolerance,
-    iterations: c.maxIterations,
+  const tree: RRTNode[] = [];
+  const fail = (reason: string, iterations = 0): RRTResult => ({path: [], tree, reached: false, iterations, reason});
+  if (!Object.values(c).every(Number.isFinite) || c.stepSize <= 0 || c.nearbyRadius <= 0 ||
+    c.robotRadius < 0 || c.robotRadius >= ARENA_HALF_SIZE || c.maxIterations < 0 || c.goalTolerance < 0 ||
+    c.goalBias < 0 || c.goalBias > 1) return fail('Invalid configuration');
+  if (collidesAt(start.x,start.y,obstacles,c.robotRadius)) return fail('Occupied start');
+  if (collidesAt(goal.x,goal.y,obstacles,c.robotRadius)) return fail('Occupied goal');
+  tree.push({...start,parent:null,cost:0});
+  const children: Set<number>[] = [new Set()];
+  const dist = (a: Point,b: Point) => Math.hypot(a.x-b.x,a.y-b.y);
+  const blocked = (a: Point,b: Point) => segmentCollides(a.x,a.y,b.x,b.y,obstacles,c.robotRadius);
+  const append = (point: Point,parent: number) => {
+    const idx = tree.length;
+    tree.push({...point,parent,cost:tree[parent].cost+dist(tree[parent],point)});
+    children.push(new Set()); children[parent].add(idx); return idx;
   };
-}
-
-// ── Path simplification ───────────────────────────────────────────────────
-
-function simplifyPath(path: Point[], cfg: RRTConfig): Point[] {
-  if (path.length <= 2) return path;
-
-  const inflated = [] as Array<{ minX: number; maxX: number; minY: number; maxY: number }>;
-  // We don't have obstacles here so just do simple collinear removal
-  const result: Point[] = [path[0]];
-  let prev = path[0];
-
-  for (let i = 1; i < path.length - 1; i++) {
-    const prevDx = prev.x - path[i].x;
-    const prevDy = prev.y - path[i].y;
-    const nextDx = path[i].x - path[i + 1].x;
-    const nextDy = path[i].y - path[i + 1].y;
-
-    // Keep corner points (direction change > 5°)
-    const cross = Math.abs(prevDx * nextDy - prevDy * nextDx);
-    const mag = Math.sqrt(prevDx * prevDx + prevDy * prevDy) * Math.sqrt(nextDx * nextDx + nextDy * nextDy);
-    if (mag > 0 && cross / mag > 0.087) { // sin(5°)
-      result.push(path[i]);
-      prev = path[i];
+  let goalIdx = -1, iterations = 0;
+  if (dist(start,goal) === 0) goalIdx = append(goal,0);
+  else if (dist(start,goal) <= c.goalTolerance && !blocked(start,goal)) goalIdx = append(goal,0);
+  const budget = Math.min(2000,Math.floor(c.maxIterations));
+  for (; iterations < budget && goalIdx < 0;) {
+    iterations++;
+    const bound = ARENA_HALF_SIZE-c.robotRadius;
+    const sample = Math.random() < c.goalBias ? goal : {x:(Math.random()*2-1)*bound,y:(Math.random()*2-1)*bound};
+    let nearest = 0, nearestDist = Infinity;
+    for (let i=0;i<tree.length;i++) {
+      const d = dist(tree[i],sample);
+      if (d < nearestDist) { nearestDist=d; nearest=i; }
     }
+    if (nearestDist === 0) continue;
+    const ratio = Math.min(1,c.stepSize/nearestDist);
+    const point = {x:tree[nearest].x+(sample.x-tree[nearest].x)*ratio,
+      y:tree[nearest].y+(sample.y-tree[nearest].y)*ratio};
+    if (blocked(tree[nearest],point)) continue;
+    const nearby = tree.map((n,i)=>({i,d:dist(n,point)})).filter(n=>n.d<=c.nearbyRadius);
+    let parent = nearest, cost = tree[nearest].cost+dist(tree[nearest],point);
+    for (const n of nearby) {
+      const candidate = tree[n.i].cost+n.d;
+      if (candidate < cost && !blocked(tree[n.i],point)) { parent=n.i; cost=candidate; }
+    }
+    const idx = append(point,parent);
+    for (const n of nearby) {
+      if (n.i === 0 || cost+n.d >= tree[n.i].cost || blocked(point,tree[n.i])) continue;
+      const oldParent = tree[n.i].parent;
+      if (oldParent !== null) children[oldParent].delete(n.i);
+      children[idx].add(n.i); tree[n.i].parent=idx;
+      const delta = cost+n.d-tree[n.i].cost;
+      const pending = [n.i];
+      while (pending.length) {
+        const child = pending.pop()!;
+        tree[child].cost += delta;
+        for (const descendant of children[child]) pending.push(descendant);
+      }
+    }
+    if (dist(point,goal) <= c.goalTolerance && !blocked(point,goal)) goalIdx=append(goal,idx);
   }
-
-  result.push(path[path.length - 1]);
-  return result;
+  if (goalIdx < 0) return fail('Iteration budget exhausted',iterations);
+  const path: Point[] = [];
+  for (let idx: number | null=goalIdx;idx!==null;idx=tree[idx].parent) path.push({x:tree[idx].x,y:tree[idx].y});
+  path.reverse();
+  const simplified: Point[] = [path[0]];
+  for (let i=0;i<path.length-1;) {
+    let next = path.length-1;
+    while (next>i+1 && blocked(path[i],path[next])) next--;
+    simplified.push(path[next]); i=next;
+  }
+  return {path:simplified,tree,reached:true,iterations};
 }
-
-// ── Utility ───────────────────────────────────────────────────────────────
-
 export function getPathLength(path: Point[]): number {
-  let len = 0;
-  for (let i = 1; i < path.length; i++) {
-    const dx = path[i].x - path[i - 1].x;
-    const dy = path[i].y - path[i - 1].y;
-    len += Math.sqrt(dx * dx + dy * dy);
-  }
-  return len;
+  return path.reduce((sum,p,i)=>sum+(i?Math.hypot(p.x-path[i-1].x,p.y-path[i-1].y):0),0);
 }
