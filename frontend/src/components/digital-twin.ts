@@ -399,9 +399,15 @@ export function loadLocalWaypointPath(waypoints: Array<{ x: number; y: number; h
 }
 
 /** Follow a built-in example path (waypoints in metres) in local simulation. */
-export function startLocalPathFollowing(waypoints: Array<{ x: number; y: number }>): boolean {
+export function startLocalPathFollowing(
+  waypoints: Array<{ x: number; y: number; action?: string }>
+): boolean {
   if (simMode !== 'simulation' || waypoints.length < 2) return false;
-  followWaypoints = waypoints.map((w) => ({ x: w.x * 1000, y: w.y * 1000 }));
+  followWaypoints = waypoints.map((w) => ({
+    x: w.x * 1000,
+    y: w.y * 1000,
+    action: w.action === 'pick' || w.action === 'place' ? w.action : undefined,
+  }));
   followIndex = 0;
   followActive = true;
   stuckFrameCount = 0;
@@ -843,7 +849,7 @@ const DEG2RAD_FOLLOW = Math.PI / 180;
 const FOLLOW_REACH_DIST = 400; // mm
 
 let followActive = false;
-let followWaypoints: Array<{ x: number; y: number }> = [];
+let followWaypoints: Array<{ x: number; y: number; action?: 'pick' | 'place' }> = [];
 let followIndex = 0;
 
 // Stuck detection
@@ -895,6 +901,7 @@ function followStep(_dt: number) {
   const dist = Math.sqrt(dx * dx + dy * dy);
 
   if (dist < FOLLOW_REACH_DIST) {
+    if (target.action) applyWaypointAction(target.action);
     followIndex++;
     stuckFrameCount = 0;
     return;
@@ -989,6 +996,18 @@ function followStep(_dt: number) {
   physicsEngine.command(result.vx, result.vy, Math.sign(headingDelta) * Math.min(50, Math.abs(headingDelta) * 1.5));
 }
 
+function applyWaypointAction(action: 'pick' | 'place') {
+  if (action === 'pick') {
+    // Close gripper, raise lifter and bring arm to carry pose.
+    updateTwinState({ gripperOpen: false, tiltAngle: 90, lifterHeight: 65 });
+    console.log('[Freight] pick: gripper closed, lifter raised');
+  } else if (action === 'place') {
+    // Tilt down, lower lifter, release cargo.
+    updateTwinState({ gripperOpen: true, tiltAngle: 145, lifterHeight: 15 });
+    console.log('[Freight] place: gripper opened, lifter lowered');
+  }
+}
+
 const MAX_SPEED = 450;      // mm/s
 const MAX_ROT_SPEED = 150;  // deg/s
 
@@ -1017,7 +1036,7 @@ export function planAndFollow(goalX: number, goalY: number): RRTResult | null {
     return rrtResult;
   }
 
-  followWaypoints = rrtResult.path.map((p) => ({ x: p.x, y: p.y }));
+  followWaypoints = rrtResult.path.map((p) => ({ x: p.x, y: p.y, action: undefined }));
   followIndex = 0;
   followActive = true;
   stuckFrameCount = 0;

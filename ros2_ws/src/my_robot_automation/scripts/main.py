@@ -5,6 +5,7 @@ Coordinates ROS2, Flask web interface, Mega serial communication, and sensor man
 """
 
 import sys
+import math
 import time
 import threading
 import argparse
@@ -21,6 +22,8 @@ from waypoint_memory import WaypointMemory
 from ai_decision import AIDecisionEngine
 from fsm import RobotFSM, State
 from line_follower import LineFollower
+from wall_follower import WallFollower
+from pick_place import PickPlaceExecutor
 from task_sequencer import TaskSequencer, TaskSequence, TaskStep, ActionType, StepCondition, ConditionType
 from simulation_engine import get_engine
 from config import (CAMERA_ID, CAMERA_WIDTH, CAMERA_HEIGHT,
@@ -93,6 +96,12 @@ class AutonomousMobileManipulator:
         self.fsm = RobotFSM(State.IDLE)
         self.line_follower = LineFollower(
             send_command=lambda cmd: self.mega_interface.send_command_to_mega(cmd)
+        )
+        self.wall_follower = WallFollower(side="left")
+        self._last_wall_cmd = None
+        self.pick_place = PickPlaceExecutor(
+            send_command=lambda cmd: self.mega_interface.send_command_to_mega(cmd),
+            move_to=self._move_to_point,
         )
         self.task_sequencer = TaskSequencer(
             send_command=lambda cmd: self.mega_interface.send_command_to_mega(cmd),
@@ -419,6 +428,10 @@ class AutonomousMobileManipulator:
         """Activate/deactivate subsystems on FSM transition."""
         if old == State.LINE_FOLLOW:
             self.line_follower.disengage()
+        if old == State.WALL_FOLLOW:
+            self.wall_follower.disengage()
+            self.mega_interface.send_command_to_mega('s')
+            self._last_wall_cmd = None
         if old == State.TASK_SEQ:
             self.task_sequencer.stop()
         if old == State.AI_VISION:
@@ -431,6 +444,7 @@ class AutonomousMobileManipulator:
         if new == State.ESTOP:
             self.mega_interface.send_command_to_mega('s')
             self.line_follower.disengage()
+            self.wall_follower.disengage()
             self.task_sequencer.stop()
             if self.ai_engine.running:
                 self.ai_engine.cleanup()
@@ -439,6 +453,9 @@ class AutonomousMobileManipulator:
             logger.warning("ESTOP activated — all systems halted")
         elif new == State.LINE_FOLLOW:
             self.line_follower.engage()
+        elif new == State.WALL_FOLLOW:
+            self.wall_follower.engage()
+            self._last_wall_cmd = None
         elif new == State.TASK_SEQ:
             pass  # started externally via task_sequencer.start()
         elif new == State.IDLE:
@@ -456,6 +473,91 @@ class AutonomousMobileManipulator:
             return tuple(data.get(f'line_{side}', 0) >= LINE_ADC_THRESHOLD for side in ('left', 'center', 'right'))
         lines = data.get("line_sensors", {})
         return tuple(lines.get(side, False) for side in ('left', 'center', 'right'))
+
+    def _move_to_point(self, x: float, y: float, timeout: float = 25.0) -> bool:
+        """Navigate to a world point (sim: closed-loop sim drive; hardware: only if localized)."""
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            return False
+        if self.simulation_mode:
+            sim = get_engine()
+            sim.navigate_to(x, y)
+            deadline = time.monotonic() + timeout
+            try:
+                while time.monotonic() < deadline:
+                    state = sim.get_state()
+                    if state.get("goal_reached") or math.hypot(state["x"] - x, state["y"] - y) < 0.25:
+                        break
+                    cmd = sim.compute_command()
+                    sim.step(cmd, 1.0 / 30.0)
+                    time.sleep(1.0 / 30.0)
+                state = sim.get_state()
+                return bool(state.get("goal_reached")) or math.hypot(state["x"] - x, state["y"] - y) < 0.35
+            finally:
+                sim.step("s", 1.0 / 30.0)
+                sim.clear_goal()
+        # Hardware path: only succeed if position tracking says we are already there.
+        cx, cy = self.current_position[0], self.current_position[1]
+        if math.hypot(cx - x, cy - y) <= 0.25:
+            return True
+        logger.warning("Hardware move_to(%.2f, %.2f) skipped: localization not available", x, y)
+        return False
+
+    def set_wall_follow(self, enabled: bool, side: str | None = None,
+                        target_distance_mm: float | None = None,
+                        front_stop_mm: float | None = None,
+                        lost_distance_mm: float | None = None) -> dict:
+        """Enable/disable wall-follow mode through the FSM."""
+        try:
+            self.wall_follower.configure(
+                side=side,
+                target_distance_mm=target_distance_mm,
+                front_stop_mm=front_stop_mm,
+                lost_distance_mm=lost_distance_mm,
+            )
+        except ValueError as exc:
+            return {"success": False, "error": str(exc), "status": self.wall_follower.status()}
+
+        if enabled:
+            if self.ai_engine and self.ai_engine.running:
+                self.ai_engine.stop()
+            if not self.fsm.request(State.WALL_FOLLOW, "wall-follow-request"):
+                return {
+                    "success": False,
+                    "error": f"cannot preempt FSM state {self.fsm.state.name}",
+                    "status": self.wall_follower.status(),
+                    "fsm_state": self.fsm.state.name,
+                }
+        else:
+            if self.fsm.state == State.WALL_FOLLOW:
+                self.fsm.request(State.IDLE, "wall-follow-disabled", force=True)
+        return {"success": True, "status": self.wall_follower.status(), "fsm_state": self.fsm.state.name}
+
+    def start_pick_place(self, payload: dict) -> dict:
+        """Validate and execute a pick-and-place job in a background thread."""
+        try:
+            self.pick_place.validate(payload)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        if self.pick_place.busy:
+            return {"success": False, "error": "Pick-place already running"}
+        if self.ai_engine and self.ai_engine.running:
+            self.ai_engine.stop()
+        if self.fsm.state in (State.WALL_FOLLOW, State.LINE_FOLLOW, State.TASK_SEQ):
+            self.fsm.request(State.IDLE, "pick-place-request", force=True)
+
+        def _run():
+            result = self.pick_place.execute(payload)
+            logger.info("Pick-place finished: success=%s time=%.2fs error=%s",
+                        result.get("success"), result.get("execution_time", 0.0), result.get("error"))
+            return result
+
+        threading.Thread(target=_run, daemon=True, name="pick-place").start()
+        return {"success": True, "status": "accepted"}
+
+    def get_pick_place_status(self) -> dict:
+        return self.pick_place.status()
 
     def _fsm_context(self) -> dict:
         """Context dict for task sequencer conditions."""
@@ -477,6 +579,11 @@ class AutonomousMobileManipulator:
                     self.fsm.tick_line_sensors(*lines)
                     if self.fsm.state == State.LINE_FOLLOW:
                         self.line_follower.tick(*lines)
+                    elif self.fsm.state == State.WALL_FOLLOW:
+                        cmd = self.wall_follower.tick(data)
+                        if cmd != self._last_wall_cmd:
+                            self.mega_interface.send_command_to_mega(cmd)
+                            self._last_wall_cmd = cmd
                     if self.fsm.state == State.TASK_SEQ:
                         self.task_sequencer.tick()
             except Exception as exc:

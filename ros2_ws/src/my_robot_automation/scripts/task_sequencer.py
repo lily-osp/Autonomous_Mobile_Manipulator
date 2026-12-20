@@ -190,8 +190,14 @@ class TaskSequencer:
                     self.send_command('s')
 
             elif step.action_type == ActionType.TURN:
-                angle = params.get("angle", 90)
-                self.send_command(f'ta{int(angle)}')
+                angle = float(params.get("angle", 90))
+                direction = params.get("direction")
+                if direction not in ("t", "y"):
+                    direction = "t" if angle > 0 else "y"
+                duration = min(abs(angle) / 45.0, 4.0)
+                self.send_command(direction)
+                time.sleep(duration)
+                self.send_command('s')
 
             elif step.action_type == ActionType.GRIPPER:
                 action = params.get("action", "close")

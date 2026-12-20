@@ -227,6 +227,66 @@ class FlaskApp:
                 self._continuous_cond.notify_all()
             return jsonify({'ok': True, 'command': cmd})
 
+        @self.app.route('/api/robot/wall-follow', methods=['GET', 'POST'])
+        def wall_follow():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'set_wall_follow'):
+                return jsonify({'error': 'wall follower unavailable'}), 503
+            if request.method == 'GET':
+                return jsonify({
+                    'success': True,
+                    'status': main_app.wall_follower.status(),
+                    'fsm_state': main_app.fsm.state.name,
+                })
+            data = request.get_json(silent=True) or {}
+            enabled = bool(data.get('enabled', True))
+            try:
+                target = data.get('target_distance_mm')
+                front = data.get('front_stop_mm')
+                lost = data.get('lost_distance_mm')
+                result = main_app.set_wall_follow(
+                    enabled,
+                    side=data.get('side'),
+                    target_distance_mm=float(target) if target is not None else None,
+                    front_stop_mm=float(front) if front is not None else None,
+                    lost_distance_mm=float(lost) if lost is not None else None,
+                )
+            except (TypeError, ValueError) as exc:
+                return jsonify({'success': False, 'error': str(exc)}), 400
+            code = 200 if result.get('success') else (409 if 'preempt' in str(result.get('error', '')) else 400)
+            return jsonify(result), code
+
+        @self.app.route('/api/robot/pick-place/execute', methods=['POST'])
+        def pick_place_execute():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'start_pick_place'):
+                return jsonify({'error': 'pick-place executor unavailable'}), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({'success': False, 'error': 'JSON object required'}), 400
+            result = main_app.start_pick_place(data)
+            if result.get('success'):
+                return jsonify(result), 202
+            code = 409 if 'already' in str(result.get('error', '')) else 400
+            return jsonify(result), code
+
+        @self.app.route('/api/robot/pick-place/status', methods=['GET'])
+        def pick_place_status():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'get_pick_place_status'):
+                return jsonify({'error': 'pick-place executor unavailable'}), 503
+            status = main_app.get_pick_place_status()
+            return jsonify({'success': True, **status})
+
+        @self.app.route('/api/robot/pick-place/stop', methods=['POST'])
+        def pick_place_stop():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'pick_place'):
+                return jsonify({'error': 'pick-place executor unavailable'}), 503
+            main_app.pick_place.cancel()
+            self._dispatch_command('s')
+            return jsonify({'success': True, 'message': 'Pick-place cancellation requested'})
+
         @self.app.route('/api/sim/obstacles', methods=['GET', 'POST'])
         def sim_obstacles():
             if request.method == 'GET':
@@ -828,9 +888,11 @@ class FlaskApp:
 
         main_app = self.main_app
         for label, owner, method in (
+            ('pick-place', 'pick_place', 'cancel'),
             ('waypoint replay', 'waypoint_memory', 'stop_replay'),
             ('AI loop', 'ai_engine', 'stop'),
             ('line follower', 'line_follower', 'disengage'),
+            ('wall follower', 'wall_follower', 'disengage'),
             ('task sequencer', 'task_sequencer', 'stop'),
         ):
             component = getattr(main_app, owner, None)

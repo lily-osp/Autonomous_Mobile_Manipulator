@@ -264,6 +264,35 @@ export function fetchSimObstacles(): Promise<{ obstacles: Array<{ x: number; y: 
   return request('/sim/obstacles', { method: 'GET' });
 }
 
+export function setWallFollow(
+  enabled: boolean,
+  options?: { side?: 'left' | 'right'; target_distance_mm?: number; front_stop_mm?: number; lost_distance_mm?: number }
+): Promise<unknown> {
+  return request('/robot/wall-follow', {
+    method: 'POST',
+    body: JSON.stringify({ enabled, ...(options || {}) }),
+  });
+}
+
+export function fetchWallFollowStatus(): Promise<unknown> {
+  return request('/robot/wall-follow');
+}
+
+export function executePickPlace(payload: {
+  pickup?: { x: number; y: number };
+  place?: { x: number; y: number };
+  options?: Record<string, number>;
+}): Promise<unknown> {
+  return request('/robot/pick-place/execute', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchPickPlaceStatus(): Promise<unknown> {
+  return request('/robot/pick-place/status');
+}
+
 export function calibrateImu(): Promise<{ success: boolean }> {
   return request('/robot/imu/calibrate', { method: 'POST' });
 }

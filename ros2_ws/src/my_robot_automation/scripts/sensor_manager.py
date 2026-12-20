@@ -215,9 +215,9 @@ class SensorManager:
                     'front_right': s.get('ultra_front_right', 4000),
                 },
                 'line_sensors': {
-                    'left': bool(s.get('line_left', 0)),
-                    'center': bool(s.get('line_center', 1)),
-                    'right': bool(s.get('line_right', 0)),
+                    'left': int(s.get('line_left', 0)) >= 512,
+                    'center': int(s.get('line_center', 0)) >= 512,
+                    'right': int(s.get('line_right', 0)) >= 512,
                 },
                 'imu': {
                     'orientation': {

@@ -2,7 +2,7 @@
 Finite State Machine for Autonomous Mobile Manipulator.
 
 Priority hierarchy (highest → lowest):
-  ESTOP > LINE_FOLLOW > TASK_SEQ > IFTTT > AI_VISION > WAYPOINT > MANUAL > IDLE
+  ESTOP > LINE_FOLLOW > WALL_FOLLOW > TASK_SEQ > IFTTT > AI_VISION > WAYPOINT > MANUAL > IDLE
 """
 
 import enum
@@ -21,6 +21,7 @@ class State(enum.Enum):
     IFTTT = 4
     TASK_SEQ = 5
     LINE_FOLLOW = 6
+    WALL_FOLLOW = 9
     CALIBRATE = 7
     ESTOP = 8
 
@@ -28,6 +29,7 @@ class State(enum.Enum):
 _STATE_PRIORITY = {
     State.ESTOP: 100,
     State.LINE_FOLLOW: 80,
+    State.WALL_FOLLOW: 75,
     State.TASK_SEQ: 70,
     State.IFTTT: 60,
     State.AI_VISION: 50,
@@ -70,14 +72,14 @@ class RobotFSM:
     def on_transition(self, hook: TransitionHook):
         self._transition_hooks.append(hook)
 
-    def request(self, new: State, reason: str = "") -> bool:
+    def request(self, new: State, reason: str = "", force: bool = False) -> bool:
         if self._lock:
             logger.debug("FSM locked, ignoring %s request", new.name)
             return False
         if new == self._state:
             return True
 
-        if not can_preempt(self._state, new):
+        if not force and not can_preempt(self._state, new):
             logger.info(
                 "FSM deny %s → %s: priority too low (reason: %s)",
                 self._state.name, new.name, reason or "none"
@@ -111,7 +113,7 @@ class RobotFSM:
             return True
         prev = self._prev or State.IDLE
         logger.info("ESTOP released → %s", prev.name)
-        return self.request(prev, "estop-release")
+        return self.request(prev, "estop-release", force=True)
 
     def tick_line_sensors(self, line_left: bool, line_center: bool, line_right: bool):
         confidence = 0
@@ -132,4 +134,4 @@ class RobotFSM:
             self._line_engaged = False
             if self._state == State.LINE_FOLLOW:
                 prev = self._prev if self._prev and self._prev != State.LINE_FOLLOW else State.IDLE
-                self.request(prev, "line-lost")
+                self.request(prev, "line-lost", force=True)

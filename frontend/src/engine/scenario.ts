@@ -31,7 +31,8 @@ export interface ScenarioPreset {
   scenario: Scenario;
 }
 
-type Waypoint2D = { x: number; y: number; heading: number };
+type WaypointAction = 'pick' | 'place';
+type Waypoint2D = { x: number; y: number; heading: number; action?: WaypointAction };
 
 function scenario(
   name: string,
@@ -132,6 +133,17 @@ export const PRESETS: ScenarioPreset[] = [
     ]
   ),
   scenario(
+    'Freight Depot',
+    'Pickup pad, shelf corridor, drop pad — combined freight mission',
+    { x: -3800, y: -3200 },
+    [
+      box('shelf_a', 0, -1500, 1800, 300, 0x8b4513, 500),
+      box('shelf_b', 0, 1500, 1800, 300, 0x8b4513, 500),
+      target('pickup_pad', -3000, -2050, 320, 320, 0xffaa00, 160),
+      target('drop_pad', 3000, 2050, 320, 320, 0x00aaff, 160),
+    ]
+  ),
+  scenario(
     'Room Patrol',
     'Furniture islands — perimeter patrol loop',
     { x: -4000, y: -4000 },
@@ -219,7 +231,8 @@ export interface ExamplePath {
   waypoints: Waypoint2D[];
 }
 
-const wp = (x: number, y: number, heading = 0): Waypoint2D => ({ x, y, heading });
+const wp = (x: number, y: number, heading = 0, action?: WaypointAction): Waypoint2D =>
+  action ? { x, y, heading, action } : { x, y, heading };
 
 function lemniscate(a = 2.6, b = 1.6, segments = 28): Waypoint2D[] {
   const points: Waypoint2D[] = [];
@@ -316,10 +329,20 @@ export const EXAMPLE_PATHS: ExamplePath[] = [
   {
     scenarioName: 'Pick and Place',
     name: 'Table Sweep',
-    description: 'Approach the table, sweep the cups and return',
+    description: 'Approach the table, pick, sweep the cups, place and return',
     waypoints: [
-      wp(0, -2), wp(0, -0.8), wp(-0.7, 0.8), wp(0.7, 0.8), wp(0.7, 0.2),
+      wp(0, -2), wp(0, -0.8), wp(-0.7, 0.8, 0, 'pick'), wp(0.7, 0.8), wp(0.7, 0.2),
       wp(-0.7, 0.2), wp(-0.7, 0.8), wp(0, -0.5), wp(0, -2),
+    ],
+  },
+  {
+    scenarioName: 'Freight Depot',
+    name: 'Freight Mission',
+    description: 'Pick cargo, haul through the shelf corridor, place at drop pad, return',
+    waypoints: [
+      wp(-3.8, -3.2), wp(-3.0, -2.4, 0, 'pick'), wp(-2.0, -0.5), wp(2.0, -0.5),
+      wp(3.0, 0.2), wp(3.0, 2.4, 0, 'place'), wp(3.8, 3.2), wp(0.0, 3.6),
+      wp(-3.0, 3.0), wp(-3.8, 0.0), wp(-3.8, -3.2),
     ],
   },
   {

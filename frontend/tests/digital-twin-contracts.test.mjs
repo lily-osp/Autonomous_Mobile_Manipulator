@@ -212,6 +212,10 @@ test('every preset has a collision-free example path', () => {
       });
     }
   }
+  const freight = EXAMPLE_PATHS.find((p) => p.name === 'Freight Mission');
+  assert.ok(freight);
+  assert.ok(freight.waypoints.some((w) => w.action === 'pick'));
+  assert.ok(freight.waypoints.some((w) => w.action === 'place'));
 });
 
 test('playback holds current frame until its timestamp is reached', () => {
