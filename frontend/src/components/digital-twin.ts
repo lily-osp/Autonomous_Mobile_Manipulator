@@ -614,17 +614,19 @@ function renderLineTrack(points: Array<{ x: number; y: number }>, widthMm = 60) 
 
 function clearObstacleMeshes() {
   if (scene) {
-    scene.scene.children.forEach((child) => {
-      if (child.userData.isTwinObstacle || child.userData.isTwinDecor) {
-        scene!.scene.remove(child);
-        child.traverse((node) => {
-          const mesh = node as THREE.Mesh;
-          if (mesh.geometry) mesh.geometry.dispose();
-          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-          else mat?.dispose();
-        });
-      }
+    // Copy first: scene.remove() mutates scene.scene.children while iterating.
+    const stale = scene.scene.children.filter(
+      (child) => child.userData.isTwinObstacle || child.userData.isTwinDecor
+    );
+    stale.forEach((child) => {
+      scene!.scene.remove(child);
+      child.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat?.dispose();
+      });
     });
   }
   obstacleMeshes = [];
@@ -755,6 +757,17 @@ export function startSimulation(presetName?: string) {
   lineController.reset();
   wallController.reset();
   clearLineTrack();
+  clearWaypointPath();
+  if (targetMarkerTimer) {
+    clearTimeout(targetMarkerTimer);
+    targetMarkerTimer = null;
+  }
+  if (targetMarker && scene) {
+    scene.scene.remove(targetMarker);
+    targetMarker.geometry.dispose();
+    (targetMarker.material as THREE.Material).dispose();
+    targetMarker = null;
+  }
 
   let scenario: Scenario | null = null;
   if (presetName) {
