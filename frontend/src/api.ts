@@ -4,6 +4,49 @@ import type { Automation, SensorData, SystemStatus, AiStatus, AiDecision, SavedP
 
 const BASE = '/api';
 
+// Latched motion commands require a renewable deadman lease from the backend.
+const MOTION_LEASE_MS = 1500;
+const MOTION_HEARTBEAT_MS = 300;
+export const MOTION_COMMANDS: ReadonlySet<string> = new Set(['f', 'b', 'q', 'e', 'z', 'x', 't', 'y']);
+let motionHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let motionHeartbeatCommand: string | null = null;
+let motionHeartbeatInFlight = false;
+
+function notifyMotionLeaseLost(command: string, reason: string) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('motion-lease-lost', { detail: { command, reason } }));
+  }
+}
+
+function stopMotionHeartbeat() {
+  if (motionHeartbeatTimer !== null) {
+    clearInterval(motionHeartbeatTimer);
+    motionHeartbeatTimer = null;
+  }
+  motionHeartbeatCommand = null;
+  motionHeartbeatInFlight = false;
+}
+
+function startMotionHeartbeat(command: string) {
+  if (motionHeartbeatTimer !== null) clearInterval(motionHeartbeatTimer);
+  motionHeartbeatCommand = command;
+  motionHeartbeatTimer = setInterval(() => {
+    if (motionHeartbeatCommand !== command || motionHeartbeatInFlight) return;
+    motionHeartbeatInFlight = true;
+    request('/robot/command/heartbeat', {
+      method: 'POST',
+      body: JSON.stringify({ command, lease_ms: MOTION_LEASE_MS }),
+    }).catch(() => {
+      if (motionHeartbeatCommand === command) {
+        stopMotionHeartbeat();
+        notifyMotionLeaseLost(command, 'heartbeat-failed');
+      }
+    }).finally(() => {
+      motionHeartbeatInFlight = false;
+    });
+  }, MOTION_HEARTBEAT_MS);
+}
+
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -31,9 +74,20 @@ export function fetchSystemStatus(): Promise<SystemStatus> {
 // --- Robot control ---
 
 export function sendMovementCommand(command: string): Promise<unknown> {
-  return request('/command', {
+  const motion = MOTION_COMMANDS.has(command);
+  if (motion || command === 's' || command === 'v') stopMotionHeartbeat();
+  const body = motion ? { command, lease_ms: MOTION_LEASE_MS } : { command };
+  const pending = request('/command', {
     method: 'POST',
-    body: JSON.stringify({ command }),
+    body: JSON.stringify(body),
+  });
+  if (!motion) return pending;
+  return pending.then((res) => {
+    startMotionHeartbeat(command);
+    return res;
+  }, (err) => {
+    notifyMotionLeaseLost(command, 'command-failed');
+    throw err;
   });
 }
 
@@ -205,6 +259,7 @@ export function fetchRobotPosition(): Promise<{ success: boolean; position: Robo
 }
 
 export function emergencyStop(): Promise<{ success: boolean }> {
+  stopMotionHeartbeat();
   return request('/robot/emergency-stop', { method: 'POST' });
 }
 
@@ -230,6 +285,7 @@ export function turnRobot(direction: string, speed?: number): Promise<unknown> {
 }
 
 export function stopRobot(): Promise<unknown> {
+  stopMotionHeartbeat();
   return request('/robot/stop', { method: 'POST' });
 }
 
@@ -247,9 +303,20 @@ export function toggleTurbo(): Promise<unknown> {
 // --- Simulation & IMU ---
 
 export function sendContinuousCommand(command: string): Promise<{ ok: boolean }> {
-  return request('/robot/command/continuous', {
+  const motion = MOTION_COMMANDS.has(command);
+  if (motion || command === '' || command === 's' || command === 'v') stopMotionHeartbeat();
+  const body = motion ? { command, lease_ms: MOTION_LEASE_MS } : { command };
+  const pending = request<{ ok: boolean }>('/robot/command/continuous', {
     method: 'POST',
-    body: JSON.stringify({ command }),
+    body: JSON.stringify(body),
+  });
+  if (!motion) return pending;
+  return pending.then((res) => {
+    startMotionHeartbeat(command);
+    return res;
+  }, (err) => {
+    notifyMotionLeaseLost(command, 'command-failed');
+    throw err;
   });
 }
 
@@ -356,5 +423,15 @@ export function saveSequence(name: string, steps: unknown[]): Promise<unknown> {
   return request('/robot/sequences/save', {
     method: 'POST',
     body: JSON.stringify({ name, steps }),
+  });
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    if (motionHeartbeatCommand === null) return;
+    stopMotionHeartbeat();
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(`${BASE}/robot/stop`);
+    }
   });
 }

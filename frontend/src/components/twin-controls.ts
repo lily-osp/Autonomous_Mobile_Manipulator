@@ -32,6 +32,7 @@ function exampleFromValue(value: string): ExamplePath | null {
 }
 
 let unsubscribeTilt: (() => void) | undefined;
+let motionLeaseLostHandler: (() => void) | null = null;
 
 export function initTwinControls(parent: HTMLElement) {
 
@@ -774,6 +775,13 @@ export function initTwinControls(parent: HTMLElement) {
     }
   });
 
+  if (motionLeaseLostHandler) window.removeEventListener('motion-lease-lost', motionLeaseLostHandler);
+  motionLeaseLostHandler = () => {
+    activeMovementCmd = null;
+    containerEl?.querySelectorAll('.move-btn').forEach((b) => b.classList.remove('active'));
+  };
+  window.addEventListener('motion-lease-lost', motionLeaseLostHandler);
+
   // Sync mode label and preselect the default arena + example path.
   if (isSim()) {
     activeScenario = 'Empty Room';
@@ -792,6 +800,10 @@ export function initTwinControls(parent: HTMLElement) {
 export function destroyTwinControls() {
   unsubscribeTilt?.();
   unsubscribeTilt = undefined;
+  if (motionLeaseLostHandler) {
+    window.removeEventListener('motion-lease-lost', motionLeaseLostHandler);
+    motionLeaseLostHandler = null;
+  }
   if (recFrameInterval) {
     clearInterval(recFrameInterval);
     recFrameInterval = null;

@@ -11,7 +11,7 @@ import json
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from config import FLASK_HOST, FLASK_PORT, FLASK_DEBUG
-from simulation_engine import CMD_VEL, get_engine, is_valid_command, validate_obstacles
+from simulation_engine import get_engine, is_valid_command, validate_obstacles
 
 # ROS2 interface is optional (only available when ROS2 is installed)
 try:
@@ -25,6 +25,18 @@ logger = logging.getLogger(__name__)
 
 MAX_COMMAND_DURATION_MS = 60000
 CONTINUOUS_PERIOD_S = 1.0 / 30.0
+MOTION_COMMANDS = frozenset(('f', 'b', 'q', 'e', 'z', 'x', 't', 'y'))
+DEFAULT_MOTION_LEASE_MS = 1000
+MIN_MOTION_LEASE_MS = 100
+MAX_MOTION_LEASE_MS = 3000
+
+
+def _motion_lease_ms(data):
+    value = data.get('lease_ms', DEFAULT_MOTION_LEASE_MS)
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and MIN_MOTION_LEASE_MS <= value <= MAX_MOTION_LEASE_MS):
+        return value
+    return None
 
 
 class FlaskApp:
@@ -45,6 +57,11 @@ class FlaskApp:
         self._ws_lock = threading.Lock()
         self._continuous_cmd = None
         self._continuous_cond = threading.Condition()
+        self._motion_cmd = None
+        self._motion_deadline = 0.0
+        self._motion_generation = 0
+        self._deadman_stops = 0
+        self._last_deadman_stop = None
         self._estop_generation = 0
         self._sequences = {
             'test': ['f', 'f', 's', 'b', 's'],
@@ -52,6 +69,7 @@ class FlaskApp:
         }
         self._continuous_cmd_thread = threading.Thread(target=self._run_continuous_command, daemon=True)
         self._continuous_cmd_thread.start()
+        threading.Thread(target=self._run_motion_watchdog, daemon=True).start()
 
         logger.info(f"Mega interface: {type(mega_interface)}")
         logger.info(f"Sensor manager: {type(sensor_manager)}")
@@ -222,12 +240,14 @@ class FlaskApp:
             data = request.get_json(silent=True)
             if not isinstance(data, dict):
                 data = {}
-            cmd = data.get('command') or ''
+            lease = _motion_lease_ms(data)
+            if lease is None:
+                return jsonify({'error': 'invalid lease_ms'}), 400
+            cmd = data.get('command', '')
             if cmd in ('', 's'):
                 with self._continuous_cond:
-                    self._continuous_cmd = None
+                    self._clear_continuous()
                     ok = self._dispatch_command('s')
-                    self._continuous_cond.notify_all()
                 if ok is False:
                     return jsonify({'error': 'stop dispatch failed'}), 503
                 return jsonify({'ok': True, 'command': cmd})
@@ -235,19 +255,33 @@ class FlaskApp:
                 return jsonify({'error': 'invalid command'}), 400
             if not self.mega and not self.simulation_mode:
                 return jsonify({'error': 'mega not connected'}), 503
-            # Only motion is repeated; toggles and one-shot routines are sent once
-            dispatch_ok = True
             with self._continuous_cond:
-                if cmd in CMD_VEL:
-                    self._continuous_cmd = cmd
-                else:
-                    if cmd == 'v':
-                        self._continuous_cmd = None
-                    dispatch_ok = self._dispatch_command(cmd)
-                self._continuous_cond.notify_all()
+                if cmd in MOTION_COMMANDS:
+                    self._arm_motion(cmd, lease, continuous=True)
+                    return jsonify(ok=True, command=cmd, lease_ms=lease)
+                if cmd == 'v':
+                    self._clear_continuous()
+                dispatch_ok = self._dispatch_command(cmd)
             if dispatch_ok is False:
                 return jsonify({'error': 'command dispatch failed', 'command': cmd}), 503
             return jsonify({'ok': True, 'command': cmd})
+
+        @self.app.route('/api/robot/command/heartbeat', methods=['POST'])
+        def command_heartbeat():
+            data = request.get_json(silent=True)
+            cmd = data.get('command') if isinstance(data, dict) else None
+            if not isinstance(cmd, str) or cmd not in MOTION_COMMANDS:
+                return jsonify(ok=False, error='motion command required'), 400
+            lease = _motion_lease_ms(data)
+            if lease is None:
+                return jsonify(ok=False, error='invalid lease_ms'), 400
+            with self._continuous_cond:
+                now = time.monotonic()
+                self._expire_motion(now)
+                if self._motion_cmd != cmd:
+                    return jsonify(ok=False, error='no matching active motion lease'), 409
+                self._motion_deadline = now + lease / 1000
+            return jsonify(ok=True, command=cmd, lease_ms=lease, expires_in_ms=lease)
 
         @self.app.route('/api/robot/mode', methods=['GET', 'POST'])
         def robot_mode():
@@ -261,6 +295,7 @@ class FlaskApp:
                 return jsonify({'success': False, 'error': 'mode string required'}), 400
             result = main_app.set_mode(data['mode'])
             if result.get('success'):
+                self._stop_manual_motion()
                 return jsonify(result)
             err = str(result.get('error', ''))
             return jsonify(result), (409 if 'preempt' in err or 'busy' in err or 'running' in err else 400)
@@ -291,6 +326,8 @@ class FlaskApp:
                 )
             except (TypeError, ValueError) as exc:
                 return jsonify({'success': False, 'error': str(exc)}), 400
+            if result.get('success'):
+                self._stop_manual_motion()
             code = 200 if result.get('success') else (409 if 'preempt' in str(result.get('error', '')) else 400)
             return jsonify(result), code
 
@@ -310,9 +347,7 @@ class FlaskApp:
             result = main_app.set_line_follow(
                 enabled, kp=data.get('kp'), ki=data.get('ki'), kd=data.get('kd'))
             if result.get('success'):
-                if enabled:
-                    # A held manual command would fight the follower.
-                    self._clear_continuous()
+                self._stop_manual_motion()
                 return jsonify(result), 200
             code = 409 if 'preempt' in str(result.get('error', '')) else 400
             return jsonify(result), code
@@ -359,7 +394,9 @@ class FlaskApp:
             if not main_app or not hasattr(main_app, 'pick_place'):
                 return jsonify({'error': 'pick-place executor unavailable'}), 503
             main_app.pick_place.cancel()
-            self._dispatch_command('s')
+            with self._continuous_cond:
+                self._clear_continuous()
+                self._dispatch_command('s')
             return jsonify({'success': True, 'message': 'Pick-place cancellation requested'})
 
         @self.app.route('/api/sim/obstacles', methods=['GET', 'POST'])
@@ -477,6 +514,10 @@ class FlaskApp:
             if main_app and getattr(main_app, 'fsm', None):
                 fsm_state = main_app.fsm.state.name
                 mode = fsm_state.lower()
+            with self._continuous_cond:
+                motion = self._motion_cmd
+                remaining = max(0, int((self._motion_deadline - time.monotonic()) * 1000)) if motion else 0
+                stops = self._deadman_stops
             return jsonify({
                 'mega_connected': mega_connected,
                 'ros2_available': ros2_available,
@@ -485,6 +526,9 @@ class FlaskApp:
                 'fsm_state': fsm_state,
                 'mode': mode,
                 'emergency_stop': fsm_state == 'ESTOP',
+                'motion_command': motion,
+                'motion_lease_remaining_ms': remaining,
+                'deadman_stops': stops,
             })
 
         @self.app.route('/api/command', methods=['POST'])
@@ -498,6 +542,9 @@ class FlaskApp:
             cmd = data.get('command', '')
             if not is_valid_command(cmd):
                 return jsonify({'error': 'valid command required'}), 400
+            lease = _motion_lease_ms(data)
+            if lease is None:
+                return jsonify({'error': 'invalid lease_ms'}), 400
             duration_ms = data.get('duration')
             if duration_ms is not None:
                 if (isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float))
@@ -506,17 +553,25 @@ class FlaskApp:
                 duration_ms = min(duration_ms, MAX_COMMAND_DURATION_MS)
             if not self.mega:
                 return jsonify({'error': 'mega not connected'}), 503
-            if cmd in ('s', 'v'):
-                self._clear_continuous()
-            ok = self.mega.send_command_to_mega(cmd)
-            if ok is False:
-                return jsonify({'error': 'command dispatch failed', 'command': cmd}), 503
+            response = {'ok': True, 'command': cmd}
+            with self._continuous_cond:
+                if cmd in ('s', 'v'):
+                    self._clear_continuous()
+                if self.mega.send_command_to_mega(cmd) is False:
+                    return jsonify({'error': 'command dispatch failed', 'command': cmd}), 503
+                if cmd in MOTION_COMMANDS:
+                    self._arm_motion(cmd, lease)
+                    response['lease_ms'] = lease
+                generation = self._motion_generation
             if duration_ms:
                 def _stop_after_delay():
                     time.sleep(duration_ms / 1000.0)
-                    self.mega.send_command_to_mega('s')
+                    with self._continuous_cond:
+                        if generation == self._motion_generation:
+                            self._clear_continuous()
+                            self._dispatch_command('s')
                 threading.Thread(target=_stop_after_delay, daemon=True).start()
-            return jsonify({'ok': True, 'command': cmd})
+            return jsonify(response)
 
         @self.app.route('/api/feeds')
         def get_all_feeds():
@@ -1007,10 +1062,9 @@ class FlaskApp:
     def _emergency_stop(self):
         """Emergency stop all systems"""
         with self._continuous_cond:
-            self._continuous_cmd = None
+            self._clear_continuous()
             self._estop_generation += 1
             stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v'))
-            self._continuous_cond.notify_all()
 
         main_app = self.main_app
         if main_app and getattr(main_app, 'fsm', None):
@@ -1032,7 +1086,9 @@ class FlaskApp:
             self._try_estop_step('line follow mode', lambda: main_app.set_line_follow(False))
 
         # Repeat so that 'v' is the final word after the stops above
-        stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v')) and stopped
+        with self._continuous_cond:
+            self._clear_continuous()
+            stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v')) and stopped
         return jsonify({
             'success': bool(stopped),
             'message': 'Emergency stop executed' if stopped else 'Emergency stop command failed',
@@ -1055,10 +1111,51 @@ class FlaskApp:
             return self.mega.send_command_to_mega(command)
         return self.simulation_mode
 
+    def _stop_manual_motion(self):
+        with self._continuous_cond:
+            active = self._motion_cmd is not None
+            self._clear_continuous()
+            if active:
+                self._dispatch_command('s')
+
     def _clear_continuous(self):
         with self._continuous_cond:
             self._continuous_cmd = None
+            self._motion_cmd = None
+            self._motion_deadline = 0.0
+            self._motion_generation += 1
             self._continuous_cond.notify_all()
+
+    def _arm_motion(self, cmd, lease_ms, continuous=False):
+        # Caller holds the condition across dispatch and lease changes.
+        self._motion_generation += 1
+        self._motion_cmd = cmd
+        self._motion_deadline = time.monotonic() + lease_ms / 1000
+        self._continuous_cmd = cmd if continuous else None
+        self._continuous_cond.notify_all()
+
+    def _expire_motion(self, now):
+        if self._motion_cmd is None or now < self._motion_deadline:
+            return
+        cmd = self._motion_cmd
+        self._clear_continuous()
+        self._deadman_stops += 1
+        self._last_deadman_stop = now
+        logger.warning('Motion lease expired for %s, stopping', cmd)
+        try:
+            if self._dispatch_command('s') is False:
+                logger.error('Deadman stop dispatch failed')
+        except Exception:
+            logger.exception('Deadman stop dispatch failed')
+
+    def _run_motion_watchdog(self):
+        with self._continuous_cond:
+            while True:
+                self._continuous_cond.wait_for(lambda: self._motion_cmd is not None)
+                remaining = self._motion_deadline - time.monotonic()
+                if remaining > 0:
+                    self._continuous_cond.wait(min(remaining, 0.02))
+                self._expire_motion(time.monotonic())
 
     def _send_motion(self, command, generation):
         """Send a navigation command unless an emergency stop happened since it started."""
@@ -1944,14 +2041,15 @@ class FlaskApp:
         """Repeat the active continuous command; sleeps on the condition when idle."""
         with self._continuous_cond:
             while True:
-                if self._continuous_cmd is None:
+                if (self._continuous_cmd is None or self._continuous_cmd != self._motion_cmd
+                        or time.monotonic() >= self._motion_deadline):
                     self._continuous_cond.wait()
                     continue
                 try:
                     self._dispatch_command(self._continuous_cmd)
                 except Exception as e:
                     logger.error(f'Continuous command failed: {e}')
-                    self._continuous_cmd = None
+                    self._clear_continuous()
                     self._try_estop_step('stop', lambda: self._dispatch_command('s'))
                     continue
                 self._continuous_cond.wait(CONTINUOUS_PERIOD_S)
