@@ -40,11 +40,16 @@ class FlaskApp:
         self.simulation_mode = simulation_mode
         self.main_app = main_app
         self.safety_bypass = False
+        self.started_at = time.time()
         self._ws_clients: list = []
         self._ws_lock = threading.Lock()
         self._continuous_cmd = None
         self._continuous_cond = threading.Condition()
         self._estop_generation = 0
+        self._sequences = {
+            'test': ['f', 'f', 's', 'b', 's'],
+            'square': ['f', 's', 'y', 's', 'f', 's', 'y', 's', 'f', 's', 'y', 's', 'f', 's', 'y', 's'],
+        }
         self._continuous_cmd_thread = threading.Thread(target=self._run_continuous_command, daemon=True)
         self._continuous_cmd_thread.start()
 
@@ -138,6 +143,14 @@ class FlaskApp:
         def emergency_stop():
             return self._emergency_stop()
 
+        @self.app.route('/api/robot/emergency-stop/release', methods=['POST'])
+        def release_emergency_stop():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'release_estop'):
+                return jsonify({'success': False, 'error': 'estop coordinator unavailable'}), 503
+            result = main_app.release_estop()
+            return jsonify(result), 200 if result.get('success') else 409
+
         # Lifter control
         @self.app.route('/api/robot/lifter/up', methods=['POST'])
         def lifter_up():
@@ -209,23 +222,44 @@ class FlaskApp:
             if cmd in ('', 's'):
                 with self._continuous_cond:
                     self._continuous_cmd = None
-                    self._dispatch_command('s')
+                    ok = self._dispatch_command('s')
                     self._continuous_cond.notify_all()
+                if ok is False:
+                    return jsonify({'error': 'stop dispatch failed'}), 503
                 return jsonify({'ok': True, 'command': cmd})
             if not is_valid_command(cmd):
                 return jsonify({'error': 'invalid command'}), 400
             if not self.mega and not self.simulation_mode:
                 return jsonify({'error': 'mega not connected'}), 503
             # Only motion is repeated; toggles and one-shot routines are sent once
+            dispatch_ok = True
             with self._continuous_cond:
                 if cmd in CMD_VEL:
                     self._continuous_cmd = cmd
                 else:
                     if cmd == 'v':
                         self._continuous_cmd = None
-                    self._dispatch_command(cmd)
+                    dispatch_ok = self._dispatch_command(cmd)
                 self._continuous_cond.notify_all()
+            if dispatch_ok is False:
+                return jsonify({'error': 'command dispatch failed', 'command': cmd}), 503
             return jsonify({'ok': True, 'command': cmd})
+
+        @self.app.route('/api/robot/mode', methods=['GET', 'POST'])
+        def robot_mode():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'get_mode_status'):
+                return jsonify({'error': 'mode coordinator unavailable'}), 503
+            if request.method == 'GET':
+                return jsonify({'success': True, **main_app.get_mode_status()})
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or not isinstance(data.get('mode'), str):
+                return jsonify({'success': False, 'error': 'mode string required'}), 400
+            result = main_app.set_mode(data['mode'])
+            if result.get('success'):
+                return jsonify(result)
+            err = str(result.get('error', ''))
+            return jsonify(result), (409 if 'preempt' in err or 'busy' in err or 'running' in err else 400)
 
         @self.app.route('/api/robot/wall-follow', methods=['GET', 'POST'])
         def wall_follow():
@@ -255,6 +289,43 @@ class FlaskApp:
                 return jsonify({'success': False, 'error': str(exc)}), 400
             code = 200 if result.get('success') else (409 if 'preempt' in str(result.get('error', '')) else 400)
             return jsonify(result), code
+
+        @self.app.route('/api/robot/line-follow', methods=['GET', 'POST'])
+        def line_follow():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'set_line_follow'):
+                return jsonify({'success': False, 'error': 'line follower unavailable'}), 503
+            if request.method == 'GET':
+                return jsonify({'success': True, **main_app.get_line_follow_status()})
+            data = request.get_json(silent=True) if request.get_data() else {}
+            if not isinstance(data, dict):
+                return jsonify({'success': False, 'error': 'JSON object required'}), 400
+            enabled = data.get('enabled', True)
+            if not isinstance(enabled, bool):
+                return jsonify({'success': False, 'error': 'enabled must be a boolean'}), 400
+            result = main_app.set_line_follow(
+                enabled, kp=data.get('kp'), ki=data.get('ki'), kd=data.get('kd'))
+            if result.get('success'):
+                if enabled:
+                    # A held manual command would fight the follower.
+                    self._clear_continuous()
+                return jsonify(result), 200
+            code = 409 if 'preempt' in str(result.get('error', '')) else 400
+            return jsonify(result), code
+
+        @self.app.route('/api/robot/line-follow/tuning', methods=['POST'])
+        def line_follow_tuning():
+            main_app = self.main_app
+            if not main_app or not hasattr(main_app, 'set_line_follow_tuning'):
+                return jsonify({'success': False, 'error': 'line follower unavailable'}), 503
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                return jsonify({'success': False, 'error': 'JSON object required'}), 400
+            gains = {name: data.get(name) for name in ('kp', 'ki', 'kd')}
+            if all(value is None for value in gains.values()):
+                return jsonify({'success': False, 'error': 'kp, ki or kd required'}), 400
+            result = main_app.set_line_follow_tuning(**gains)
+            return jsonify(result), 200 if result.get('success') else 400
 
         @self.app.route('/api/robot/pick-place/execute', methods=['POST'])
         def pick_place_execute():
@@ -396,11 +467,20 @@ class FlaskApp:
             """System status for the TS frontend (flat format)"""
             mega_connected = self.mega.mega_connected if self.mega else False
             ros2_available = self.ros2 is not None and ROS2_AVAILABLE
+            main_app = self.main_app
+            fsm_state = None
+            mode = None
+            if main_app and getattr(main_app, 'fsm', None):
+                fsm_state = main_app.fsm.state.name
+                mode = fsm_state.lower()
             return jsonify({
                 'mega_connected': mega_connected,
                 'ros2_available': ros2_available,
                 'simulation_mode': self.simulation_mode,
-                'uptime': time.time(),
+                'uptime': round(time.time() - self.started_at, 3),
+                'fsm_state': fsm_state,
+                'mode': mode,
+                'emergency_stop': fsm_state == 'ESTOP',
             })
 
         @self.app.route('/api/command', methods=['POST'])
@@ -424,7 +504,9 @@ class FlaskApp:
                 return jsonify({'error': 'mega not connected'}), 503
             if cmd in ('s', 'v'):
                 self._clear_continuous()
-            self.mega.send_command_to_mega(cmd)
+            ok = self.mega.send_command_to_mega(cmd)
+            if ok is False:
+                return jsonify({'error': 'command dispatch failed', 'command': cmd}), 503
             if duration_ms:
                 def _stop_after_delay():
                     time.sleep(duration_ms / 1000.0)
@@ -435,6 +517,13 @@ class FlaskApp:
         @self.app.route('/api/feeds')
         def get_all_feeds():
             """All sensor feed values"""
+            if self.sensors:
+                return jsonify(self.sensors.read_all_sensors())
+            return jsonify({})
+
+        @self.app.route('/api/feeds/all')
+        def get_all_feeds_flat():
+            """All feed values as one flat map (legacy helper)."""
             if self.sensors:
                 return jsonify(self.sensors.read_all_sensors())
             return jsonify({})
@@ -457,7 +546,8 @@ class FlaskApp:
             def stream():
                 while True:
                     if self.sensors:
-                        data = self.sensors.read_all_sensors()
+                        data = dict(self.sensors.read_all_sensors())
+                        data['mega_connected'] = self.mega.mega_connected if self.mega else False
                         yield f"data: {json.dumps(data)}\n\n"
                     time.sleep(0.5)
             return Response(stream(), mimetype='text/event-stream')
@@ -654,19 +744,23 @@ class FlaskApp:
     def _stop_robot(self):
         """Stop robot movement"""
         try:
-            # Try Mega first, then ROS2
+            main_app = self.main_app
+            cancelled = False
+            if main_app and hasattr(main_app, 'set_mode'):
+                result = main_app.set_mode('idle')
+                cancelled = bool(result.get('success'))
             self._clear_continuous()
             success = False
             if self.mega:
-                success = self.mega.stop_robot()
-            if not success and self.ros2:
-                # ROS2 stop would use move_robot with stop command
-                pass
+                success = bool(self.mega.stop_robot())
+            if not success and (self.simulation_mode or cancelled):
+                success = True
 
             if success:
                 return jsonify({
                     'success': True,
-                    'message': 'Robot stopped',
+                    'message': 'Robot stopped and autonomous modes cancelled',
+                    'fsm_state': main_app.fsm.state.name if main_app and getattr(main_app, 'fsm', None) else None,
                     'timestamp': time.time()
                 })
             else:
@@ -887,10 +981,13 @@ class FlaskApp:
             self._continuous_cond.notify_all()
 
         main_app = self.main_app
+        if main_app and getattr(main_app, 'fsm', None):
+            self._try_estop_step('fsm estop', lambda: main_app.fsm.estop('api emergency stop'))
         for label, owner, method in (
             ('pick-place', 'pick_place', 'cancel'),
             ('waypoint replay', 'waypoint_memory', 'stop_replay'),
             ('AI loop', 'ai_engine', 'stop'),
+            ('automation engine', 'automation_engine', 'stop'),
             ('line follower', 'line_follower', 'disengage'),
             ('wall follower', 'wall_follower', 'disengage'),
             ('task sequencer', 'task_sequencer', 'stop'),
@@ -899,11 +996,15 @@ class FlaskApp:
             if component:
                 self._try_estop_step(label, getattr(component, method))
 
+        if hasattr(main_app, 'set_line_follow'):
+            self._try_estop_step('line follow mode', lambda: main_app.set_line_follow(False))
+
         # Repeat so that 'v' is the final word after the stops above
         stopped = self._try_estop_step('send v', lambda: self._dispatch_command('v')) and stopped
         return jsonify({
             'success': bool(stopped),
             'message': 'Emergency stop executed' if stopped else 'Emergency stop command failed',
+            'fsm_state': main_app.fsm.state.name if main_app and getattr(main_app, 'fsm', None) else None,
             'timestamp': time.time()
         }), 200 if stopped else 500
 
@@ -1030,9 +1131,18 @@ class FlaskApp:
 
             if not isinstance(sequence, list) or len(sequence) == 0:
                 return jsonify({'success': False, 'error': 'Valid sequence list or name required', 'timestamp': time.time()}), 400
+            normalized = []
+            for item in sequence:
+                if isinstance(item, dict):
+                    cmd = item.get('command') or item.get('direction')
+                else:
+                    cmd = item
+                if not isinstance(cmd, str) or not is_valid_command(cmd):
+                    return jsonify({'success': False, 'error': f'Invalid sequence command: {cmd!r}', 'timestamp': time.time()}), 400
+                normalized.append(cmd)
 
             # Execute sequence in background
-            threading.Thread(target=self._execute_sequence_async, args=(sequence,), daemon=True).start()
+            threading.Thread(target=self._execute_sequence_async, args=(normalized,), daemon=True).start()
 
             return jsonify({
                 'success': True,
@@ -1079,14 +1189,23 @@ class FlaskApp:
 
             if not isinstance(sequence, list):
                 return jsonify({'success': False, 'error': 'Sequence must be a list', 'timestamp': time.time()}), 400
-
-            # In a real implementation, this would save to a database
-            # For now, we'll just acknowledge the save
-            logger.info(f'Sequence saved: {name} ({len(sequence)} commands)')
+            normalized = []
+            for item in sequence:
+                cmd = (item.get('command') or item.get('direction')) if isinstance(item, dict) else item
+                if not isinstance(cmd, str) or not is_valid_command(cmd):
+                    return jsonify({'success': False, 'error': f'Invalid sequence command: {cmd!r}', 'timestamp': time.time()}), 400
+                normalized.append(cmd)
+            name = str(name).strip()
+            if not name:
+                return jsonify({'success': False, 'error': 'Name required', 'timestamp': time.time()}), 400
+            self._sequences[name] = normalized
+            logger.info(f"Sequence saved: {name} ({len(normalized)} commands)")
 
             return jsonify({
                 'success': True,
-                'message': f'Sequence "{name}" saved ({len(sequence)} commands)',
+                'name': name,
+                'sequence': normalized,
+                'message': f"Sequence \"{name}\" saved ({len(normalized)} commands)",
                 'timestamp': time.time()
             })
 
@@ -1124,29 +1243,17 @@ class FlaskApp:
             }), 500
 
     def _load_sequence_data(self, name):
-        """Load sequence data by name (internal helper)"""
-        # In a real implementation, this would load from database
-        # For now, return a placeholder
-        sequences = {
-            'test': ['f', 'f', 's', 'b', 's'],
-            'square': ['f', 's', 'y', 's', 'f', 's', 'y', 's', 'f', 's', 'y', 's', 'f', 's', 'y', 's'],
-        }
-        return sequences.get(name)
+        """Load sequence data by name from in-memory store."""
+        seq = self._sequences.get(name)
+        return list(seq) if seq is not None else None
 
     def _list_sequences(self):
         """List saved sequences"""
         try:
-            # In a real implementation, this would query a database
-            # For now, return placeholder data
-            sequences = {
-                'lawn_mower': {'commands': 10, 'description': 'Systematic coverage pattern'},
-                'spiral_search': {'commands': 8, 'description': 'Expanding spiral search'},
-                'boundary_follow': {'commands': 12, 'description': 'Follow perimeter boundary'}
-            }
-
             return jsonify({
                 'success': True,
-                'sequences': sequences,
+                'sequences': sorted(self._sequences.keys()),
+                'details': {name: {'commands': len(cmds)} for name, cmds in self._sequences.items()},
                 'timestamp': time.time()
             })
 

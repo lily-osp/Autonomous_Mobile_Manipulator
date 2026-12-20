@@ -20,7 +20,7 @@ from automation_api import automation_bp, init_automation_api, ai_bp, waypoint_b
 from camera_service import CameraService
 from waypoint_memory import WaypointMemory
 from ai_decision import AIDecisionEngine
-from fsm import RobotFSM, State
+from fsm import RobotFSM, State, can_preempt
 from line_follower import LineFollower
 from wall_follower import WallFollower
 from pick_place import PickPlaceExecutor
@@ -534,6 +534,53 @@ class AutonomousMobileManipulator:
                 self.fsm.request(State.IDLE, "wall-follow-disabled", force=True)
         return {"success": True, "status": self.wall_follower.status(), "fsm_state": self.fsm.state.name}
 
+    def _line_follow_result(self, error: str | None = None) -> dict:
+        result = {"success": error is None, **self.get_line_follow_status()}
+        if error:
+            result["error"] = error
+        return result
+
+    def get_line_follow_status(self) -> dict:
+        return {"status": self.line_follower.status(), "fsm_state": self.fsm.state.name}
+
+    def set_line_follow_tuning(self, kp=None, ki=None, kd=None) -> dict:
+        """Update PID gains without changing the robot mode."""
+        try:
+            self.line_follower.set_tuning(kp, ki, kd)
+        except ValueError as exc:
+            return self._line_follow_result(str(exc))
+        return self._line_follow_result()
+
+    def set_line_follow(self, enabled: bool, kp=None, ki=None, kd=None) -> dict:
+        """Enable/disable line-follow mode through the FSM."""
+        try:
+            self.line_follower.validate_tuning(kp, ki, kd)
+        except ValueError as exc:
+            return self._line_follow_result(str(exc))
+
+        if not enabled:
+            self.line_follower.set_tuning(kp, ki, kd)
+            # Other modes own the motors, so only leave our own.
+            if self.fsm.state == State.LINE_FOLLOW:
+                if not self.fsm.request(State.IDLE, "line-follow-disabled", force=True):
+                    return self._line_follow_result("cannot preempt: FSM transition in progress")
+            return self._line_follow_result()
+
+        if self.fsm.state != State.LINE_FOLLOW:
+            if not can_preempt(self.fsm.state, State.LINE_FOLLOW):
+                return self._line_follow_result(f"cannot preempt FSM state {self.fsm.state.name}")
+            if self.pick_place.busy:
+                return self._line_follow_result("cannot preempt running pick-place")
+        if self.ai_engine and self.ai_engine.running:
+            self.ai_engine.stop()
+        self.line_follower.set_tuning(kp, ki, kd)
+        if not self.fsm.request(State.LINE_FOLLOW, "line-follow-request"):
+            return self._line_follow_result(f"cannot preempt FSM state {self.fsm.state.name}")
+        # A same-state request fires no hook, so engage explicitly.
+        if self.fsm.state == State.LINE_FOLLOW:
+            self.line_follower.engage()
+        return self._line_follow_result()
+
     def start_pick_place(self, payload: dict) -> dict:
         """Validate and execute a pick-and-place job in a background thread."""
         try:
@@ -558,6 +605,53 @@ class AutonomousMobileManipulator:
 
     def get_pick_place_status(self) -> dict:
         return self.pick_place.status()
+
+    def release_estop(self) -> dict:
+        """Safely release the latched ESTOP without resuming old tasks."""
+        if self.fsm.state == State.ESTOP:
+            self.fsm.request(State.IDLE, 'estop-released-safe', force=True)
+        self.line_follower.disengage()
+        self.wall_follower.disengage()
+        self.mega_interface.send_command_to_mega('s')
+        return {'success': True, 'fsm_state': self.fsm.state.name, 'safe': True}
+
+    def get_mode_status(self) -> dict:
+        """Combined mode / behavior status for the frontend."""
+        return {
+            'mode': self.fsm.state.name.lower(),
+            'fsm_state': self.fsm.state.name,
+            'ai_running': bool(self.ai_engine and self.ai_engine.running),
+            'line_follow': self.line_follower.status(),
+            'wall_follow': self.wall_follower.status(),
+            'pick_place': self.pick_place.status(),
+        }
+
+    def set_mode(self, mode: str) -> dict:
+        """Unified mode switch: idle / manual / line_follow / wall_follow."""
+        wanted = str(mode or '').strip().lower()
+        if wanted in ('line_follow', 'line-follow', 'line'):
+            result = self.set_line_follow(True)
+            result.setdefault('mode', 'line_follow')
+            return result
+        if wanted in ('wall_follow', 'wall-follow', 'wall'):
+            result = self.set_wall_follow(True)
+            result.setdefault('mode', 'wall_follow')
+            return result
+        if wanted in ('idle', 'manual', 'stop'):
+            if self.pick_place.busy:
+                self.pick_place.cancel()
+            if self.ai_engine and self.ai_engine.running:
+                self.ai_engine.stop()
+            if self.fsm.state in (State.LINE_FOLLOW, State.WALL_FOLLOW, State.TASK_SEQ,
+                                  State.AI_VISION, State.IFTTT, State.WAYPOINT):
+                target = State.MANUAL if wanted == 'manual' else State.IDLE
+                self.fsm.request(target, 'mode-request', force=True)
+            self.line_follower.disengage()
+            self.wall_follower.disengage()
+            self.mega_interface.send_command_to_mega('s')
+            return {'success': True, 'mode': wanted, 'status': self.get_mode_status()}
+        return {'success': False, 'error': f'unsupported mode: {mode!r}',
+                'status': self.get_mode_status()}
 
     def _fsm_context(self) -> dict:
         """Context dict for task sequencer conditions."""

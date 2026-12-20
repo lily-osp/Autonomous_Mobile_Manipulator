@@ -57,6 +57,7 @@ let baseObstacles: Obstacle[] = [];
 let mapObstacles: Obstacle[] = [];
 let obstacleMeshes: THREE.Mesh[] = [];
 let followCamera = true;
+let labelsVisible = false;
 const lastFollowTarget = { x: 0, y: 0 };
 let lineGroup: THREE.Group | null = null;
 let lineMeshes: THREE.Mesh[] = [];
@@ -119,6 +120,7 @@ export function initDigitalTwin(container: HTMLElement) {
     if (mount.kind !== 'ir' && mount.kind !== 'ultra') return;
     const z = mount.kind === 'ultra' ? 0.20 : 0.22;
     const label = createSensorLabel('---', new THREE.Vector3(mount.x, mount.y, z));
+    label.visible = labelsVisible;
     sensorLabels!.set(key, label);
     robotGroup!.add(label);
   });
@@ -305,6 +307,7 @@ export function destroyDigitalTwin() {
   robotParts = null;
   containerEl = null;
   followCamera = true;
+  labelsVisible = false;
   lastFollowTarget.x = 0;
   lastFollowTarget.y = 0;
   simMode = 'real';
@@ -972,6 +975,11 @@ export function setTwinCameraView(view: 'perspective' | 'top' = 'perspective') {
   }
   camera.lookAt(controls.target);
   controls.update();
+}
+
+export function setSensorLabelsVisible(visible: boolean) {
+  labelsVisible = visible;
+  sensorLabels?.forEach((label) => { label.visible = visible; });
 }
 
 export function setTwinCameraFollow(enabled: boolean) {

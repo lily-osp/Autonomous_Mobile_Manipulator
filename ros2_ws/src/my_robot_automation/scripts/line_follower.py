@@ -2,11 +2,16 @@
 Line Follower Subsystem — PID controller + line detection + auto-transition.
 """
 
+import math
 import time
 import logging
-from typing import Callable
+import threading
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+# Upper bounds for runtime tuning; negative gains would invert steering.
+GAIN_LIMITS = {'kp': 100.0, 'ki': 50.0, 'kd': 50.0}
 
 
 class PIDController:
@@ -59,18 +64,65 @@ class LineFollower:
         self.active = False
         self._last_cmd_time = 0.0
         self._cmd_interval = 0.08
+        self.last_command: Optional[str] = None
+        self.last_error = 0.0
+        # Serializes tick/disengage/tuning across the FSM loop and Flask threads.
+        self._lock = threading.RLock()
+
+    def _send(self, command: str):
+        self.last_command = command
+        self.send_command(command)
 
     def engage(self):
-        if not self.active:
-            self.active = True
-            self.pid.reset()
-            logger.info("Line follower ENGAGED")
+        with self._lock:
+            if not self.active:
+                self.active = True
+                self.pid.reset()
+                logger.info("Line follower ENGAGED")
 
     def disengage(self):
-        if self.active:
-            self.active = False
-            self.send_command('s')
-            logger.info("Line follower DISENGAGED")
+        with self._lock:
+            if self.active:
+                self.active = False
+                self._send('s')
+                logger.info("Line follower DISENGAGED")
+
+    @staticmethod
+    def validate_tuning(kp=None, ki=None, kd=None) -> dict:
+        """Return the supplied gains as floats; raise ValueError on any invalid one."""
+        gains = {}
+        for name, value in (('kp', kp), ('ki', ki), ('kd', kd)):
+            if value is None:
+                continue
+            limit = GAIN_LIMITS[name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a number")
+            # Range check precedes float() so huge integers cannot overflow.
+            if not 0 <= value <= limit or not math.isfinite(value):
+                raise ValueError(f"{name} must be between 0 and {limit:g}")
+            gains[name] = float(value)
+        return gains
+
+    def set_tuning(self, kp=None, ki=None, kd=None):
+        """Apply PID gains atomically; None keeps the current value."""
+        gains = self.validate_tuning(kp, ki, kd)
+        if not gains:
+            return
+        with self._lock:
+            for name, value in gains.items():
+                setattr(self.pid, name, value)
+            self.pid.reset()
+
+    def status(self) -> dict:
+        with self._lock:
+            return {
+                'active': self.active,
+                'last_command': self.last_command,
+                'last_error': self.last_error,
+                'kp': self.pid.kp,
+                'ki': self.pid.ki,
+                'kd': self.pid.kd,
+            }
 
     @staticmethod
     def compute_error(line_left: bool, line_center: bool, line_right: bool) -> float:
@@ -87,27 +139,29 @@ class LineFollower:
         return 0.0
 
     def tick(self, line_left: bool, line_center: bool, line_right: bool):
-        if not self.active:
-            return
+        with self._lock:
+            if not self.active:
+                return
 
-        now = time.time()
-        if now - self._last_cmd_time < self._cmd_interval:
-            return
-        self._last_cmd_time = now
+            now = time.time()
+            if now - self._last_cmd_time < self._cmd_interval:
+                return
+            self._last_cmd_time = now
 
-        error = self.compute_error(line_left, line_center, line_right)
+            error = self.compute_error(line_left, line_center, line_right)
+            self.last_error = error
 
-        if error == 0 and not line_center:
-            self.send_command('s')
-            return
+            if error == 0 and not line_center:
+                self._send('s')
+                return
 
-        pid_out = self.pid.compute(error)
+            pid_out = self.pid.compute(error)
 
-        if abs(pid_out) > 60:
-            cmd = 'y' if pid_out > 0 else 't'
-        elif abs(pid_out) > 20:
-            cmd = 'e' if pid_out > 0 else 'q'
-        else:
-            cmd = 'f'
+            if abs(pid_out) > 60:
+                cmd = 'y' if pid_out > 0 else 't'
+            elif abs(pid_out) > 20:
+                cmd = 'e' if pid_out > 0 else 'q'
+            else:
+                cmd = 'f'
 
-        self.send_command(cmd)
+            self._send(cmd)

@@ -7,7 +7,7 @@ import { initManipulator, destroyManipulator } from './components/manipulator';
 import { initAutomations, destroyAutomations } from './components/automations';
 import { renderAiControl, destroyAiControl } from './components/ai-control';
 import { destroyMap } from './components/map-view';
-import { initDigitalTwin, destroyDigitalTwin, getSimulationMode, stopPathFollowing, stopSimulationRobot, setTwinCameraView, setTwinCameraFollow } from './components/digital-twin';
+import { initDigitalTwin, destroyDigitalTwin, getSimulationMode, stopPathFollowing, stopSimulationRobot, setTwinCameraView, setTwinCameraFollow, setSensorLabelsVisible } from './components/digital-twin';
 import { initTwinHud, destroyTwinHud } from './components/twin-hud';
 import { initTwinControls, destroyTwinControls } from './components/twin-controls';
 import { initSystem, destroySystem } from './components/system';
@@ -46,6 +46,7 @@ function initTwinTab(el: HTMLElement) {
     <div class="twin-layout">
       <div class="twin-viewport" id="twin-viewport">
         <div class="twin-viewport-actions">
+          <button class="twin-view-btn" id="twin-view-labels" title="Sensor labels">Aa</button>
           <button class="twin-view-btn active" id="twin-view-follow" title="Follow robot">◎</button>
           <button class="twin-view-btn" id="twin-view-top" title="Top-down view">▦</button>
           <button class="twin-view-btn" id="twin-view-reset" title="Reset camera">↺</button>
@@ -67,6 +68,13 @@ function initTwinTab(el: HTMLElement) {
   if (sidebar) {
     initTwinControls(sidebar);
   }
+  let labels = false;
+  const labelsBtn = document.getElementById('twin-view-labels');
+  labelsBtn?.addEventListener('click', () => {
+    labels = !labels;
+    labelsBtn.classList.toggle('active', labels);
+    setSensorLabelsVisible(labels);
+  });
   document.getElementById('twin-view-top')?.addEventListener('click', () => setTwinCameraView('top'));
   document.getElementById('twin-view-reset')?.addEventListener('click', () => setTwinCameraView('perspective'));
   let follow = true;

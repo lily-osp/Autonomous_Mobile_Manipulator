@@ -68,6 +68,24 @@ test('physics keeps velocity vector within max speed and wheel speed in mm/s', (
   for (const v of speeds) assert.ok(v > 300 && v < 400, `wheel speed ${v}`);
 });
 
+test('wheel rolling signs match omni geometry and visual spin direction', () => {
+  const { PhysicsEngine } = engine('physics.ts');
+  // Pure forward: FL wheel (150°) rolls forward (+), FR (30°) rolls backward (-), back (270°) is neutral.
+  const fwd = new PhysicsEngine();
+  fwd.setState({ x: 0, y: 0, heading: 0, vx: 0, vy: 300, omega: 0 });
+  const fw = fwd.getWheelSpeeds();
+  assert.ok(fw[0] < -200 && fw[1] > 200 && Math.abs(fw[2]) < 1, `forward speeds ${fw}`);
+  // Pure right strafe: both front wheels roll positive, back wheel rolls negative.
+  const right = new PhysicsEngine();
+  right.setState({ x: 0, y: 0, heading: 0, vx: 300, vy: 0, omega: 0 });
+  const rw = right.getWheelSpeeds();
+  assert.ok(rw[0] > 100 && rw[1] > 100 && rw[2] < -200, `right speeds ${rw}`);
+  // Pure clockwise rotation: all three wheels roll positive (clockwise tangent).
+  const rot = new PhysicsEngine();
+  rot.setState({ x: 0, y: 0, heading: 0, vx: 0, vy: 0, omega: 90 });
+  for (const v of rot.getWheelSpeeds()) assert.ok(v > 300, `rotation speed ${v}`);
+});
+
 test('physics heading convention: heading 90 moves toward +X', () => {
   const { PhysicsEngine } = engine('physics.ts');
   const p = new PhysicsEngine();

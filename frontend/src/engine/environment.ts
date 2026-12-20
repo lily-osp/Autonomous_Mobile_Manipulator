@@ -5,7 +5,7 @@ import type { Obstacle } from '../types/twin';
 
 export function createEnvironment(scene: THREE.Scene) {
   // Scale reference — 1m cubes at origin corners
-  const scaleMat = new THREE.MeshStandardMaterial({ color: 0x3b6ea8, roughness: 0.4, metalness: 0.4 });
+  const scaleMat = new THREE.MeshStandardMaterial({ color: 0x2b4f80, emissive: 0x102447, emissiveIntensity: 0.35, roughness: 0.45, metalness: 0.4 });
 
   for (let i = 0; i < 4; i++) {
     const geo = new THREE.BoxGeometry(0.05, 0.05, 0.05);
@@ -16,23 +16,6 @@ export function createEnvironment(scene: THREE.Scene) {
     marker.castShadow = true;
     scene.add(marker);
   }
-
-  // Axis markers at center
-  const axisLen = 0.3;
-
-  const xGeo = new THREE.CylinderGeometry(0.005, 0.005, axisLen, 6);
-  const xMat = new THREE.MeshStandardMaterial({ color: 0xff4444 });
-  const xAxis = new THREE.Mesh(xGeo, xMat);
-  xAxis.position.set(axisLen / 2, 0, 0.005);
-  xAxis.rotation.z = Math.PI / 2;
-  scene.add(xAxis);
-
-  const yGeo = new THREE.CylinderGeometry(0.005, 0.005, axisLen, 6);
-  const yMat = new THREE.MeshStandardMaterial({ color: 0x44ff44 });
-  const yAxis = new THREE.Mesh(yGeo, yMat);
-  yAxis.position.set(0, axisLen / 2, 0.005);
-
-  scene.add(yAxis);
 
   // Boundary walls (transparent)
   const wallMat = new THREE.MeshStandardMaterial({

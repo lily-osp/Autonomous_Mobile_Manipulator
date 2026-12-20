@@ -293,6 +293,42 @@ export function fetchPickPlaceStatus(): Promise<unknown> {
   return request('/robot/pick-place/status');
 }
 
+export function stopPickPlace(): Promise<unknown> {
+  return request('/robot/pick-place/stop', { method: 'POST' });
+}
+
+export function setLineFollow(
+  enabled: boolean,
+  gains?: { kp?: number; ki?: number; kd?: number }
+): Promise<unknown> {
+  return request('/robot/line-follow', {
+    method: 'POST',
+    body: JSON.stringify({ enabled, ...(gains || {}) }),
+  });
+}
+
+export function fetchLineFollowStatus(): Promise<unknown> {
+  return request('/robot/line-follow');
+}
+
+export function setLineFollowTuning(gains: { kp?: number; ki?: number; kd?: number }): Promise<unknown> {
+  return request('/robot/line-follow/tuning', {
+    method: 'POST',
+    body: JSON.stringify(gains),
+  });
+}
+
+export function fetchRobotMode(): Promise<unknown> {
+  return request('/robot/mode');
+}
+
+export function setRobotMode(mode: 'idle' | 'manual' | 'line_follow' | 'wall_follow'): Promise<unknown> {
+  return request('/robot/mode', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+}
+
 export function calibrateImu(): Promise<{ success: boolean }> {
   return request('/robot/imu/calibrate', { method: 'POST' });
 }

@@ -837,6 +837,8 @@ textarea:focus {
 
 .twin-view-btn {
   width: 34px;
+  font-family: var(--font-mono);
+  font-weight: 600;
   height: 34px;
   display: inline-flex;
   align-items: center;

@@ -114,13 +114,15 @@ export class PhysicsEngine {
     return { ...this.state };
   }
 
-  /** Per-wheel speed (mm/s) for spinning the 3 wheel meshes */
+  /** Per-wheel rolling speed (mm/s) along each wheel's clockwise tangent.
+   *  Wheel axle is radial at angle `a`; positive spin rolls toward local +X,
+   *  which is (sin a, -cos a) in robot XY, i.e. clockwise toward the right.
+   */
   getWheelSpeeds(): [number, number, number] {
     return WHEEL_ANGLES_DEG.map((deg) => {
       const a = deg * DEG2RAD;
-      // Omni wheel tangential speed: -sin(a)*vx + cos(a)*vy + R*omega_rad
-      return -Math.sin(a) * this.state.vx
-           +  Math.cos(a) * this.state.vy
+      return Math.sin(a) * this.state.vx
+           - Math.cos(a) * this.state.vy
            + this.robotRadius * (this.state.omega * DEG2RAD);
     }) as [number, number, number];
   }
