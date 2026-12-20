@@ -29,51 +29,64 @@ const engine = (name) => require(path.join(srcRoot, 'engine', name));
 
 const THREE = require('three');
 const { cameraPose, cameraVision } = engine('camera-vision.ts');
-const { SENSOR_MOUNTS, CAMERA_MOUNT } = engine('sensor-layout.ts');
+const { SENSOR_MOUNTS, CAMERA_MOUNT, TF_LUNA_MOUNT, armMountPose } = engine('sensor-layout.ts');
 const origin = { x: 0, y: 0, heading: 0 };
 const box = (x, y, id = 'box') => ({ id, x, y, width: 200, depth: 100, height: 300, type: 'box' });
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 
-test('TF-Luna lens and ray stay on the chassis nose facing +Y through gripper motion', () => {
-  const { tf_luna: mount } = SENSOR_MOUNTS;
-  assert.deepEqual(mount, { x: 0, y: .28, z: .13, bearingDeg: 0, maxRange: 1500, maxRangeMm: 1500, kind: 'tof' });
+test('TF-Luna lens and beam sit on the gripper arm next to the camera', () => {
+  assert.deepEqual(TF_LUNA_MOUNT, { x: 0.020, y: 0.020, z: 0.002, maxRangeMm: 1500, kind: 'tof' });
+  assert.equal(SENSOR_MOUNTS.tf_luna, undefined);
+  assert.equal(TF_LUNA_MOUNT.y, CAMERA_MOUNT.y);
+  assert.equal(TF_LUNA_MOUNT.z, CAMERA_MOUNT.z);
   const model = engine('robot-model.ts');
   const { group, parts } = model.createRobotModel();
-  const nose = group.getObjectByName('tf_luna');
-  assert.equal(nose.parent, group);
-  const lens = nose.getObjectByName('tf_luna_lens');
+  const tf = group.getObjectByName('tf_luna');
+  assert.equal(tf.parent, parts.gripperAssembly);
+  const lens = tf.getObjectByName('tf_luna_lens');
   const { createTfLunaRay, updateTfLunaRay } = engine('sensor-viz.ts');
   const ray = createTfLunaRay();
-  group.add(ray.group);
-  assert.deepEqual(ray.group.position.toArray(), [mount.x, mount.y, mount.z]);
-  for (const [tilt, height] of [[0, 0], [145, 100]]) {
+  parts.gripperAssembly.add(ray.group);
+  assert.deepEqual(ray.group.position.toArray(), [TF_LUNA_MOUNT.x, TF_LUNA_MOUNT.y, TF_LUNA_MOUNT.z]);
+  for (const [tilt, height] of [[90, 50], [0, 0], [145, 100]]) {
     model.updateTiltServo(tilt, parts);
     model.updateLifter(height, parts);
-    assert.deepEqual(lens.getWorldPosition(new THREE.Vector3()), ray.group.position);
-    close(lens.getWorldDirection(new THREE.Vector3()).y, 1);
+    const expected = armMountPose(origin, TF_LUNA_MOUNT, tilt, height);
+    const wp = tf.getWorldPosition(new THREE.Vector3());
+    close(wp.x * 1000, expected.x); close(wp.y * 1000, expected.y); close(wp.z * 1000, expected.z);
+    const wd = lens.getWorldDirection(new THREE.Vector3());
+    close(wd.x, expected.forward.x); close(wd.y, expected.forward.y); close(wd.z, expected.forward.z);
+    const rp = ray.group.getWorldPosition(new THREE.Vector3());
+    close(rp.x, wp.x); close(rp.y, wp.y); close(rp.z, wp.z);
+    updateTfLunaRay(ray, 500);
+    const end = ray.hitPoint.getWorldPosition(new THREE.Vector3());
+    close(end.x, wp.x + expected.forward.x * 0.5);
+    close(end.y, wp.y + expected.forward.y * 0.5);
+    close(end.z, wp.z + expected.forward.z * 0.5);
   }
-  updateTfLunaRay(ray, 620);
-  const end = ray.hitPoint.getWorldPosition(new THREE.Vector3());
-  close(end.x, 0); close(end.y, .9); close(end.z, .13);
 });
 
-test('single TF-Luna ray accounts for nose offset, heading, height and range', () => {
+test('arm-mounted TF-Luna ray accounts for offset, tilt, lifter, heading and range', () => {
   const { MockSensorGenerator, setNoiseConfig, resetNoiseConfig } = engine('mock-sensors.ts');
   setNoiseConfig({ laserSigma: 0, dropoutProb: 0 });
   try {
     const mock = new MockSensorGenerator();
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(.1, .1, .3));
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(.1, .1, .3), new THREE.MeshStandardMaterial());
     wall.position.set(0, .95, .15);
     mock.setObstacleMeshes([wall]);
-    const read = heading => mock.generate({ ...origin, heading, vx: 0, vy: 0, omega: 0 }, undefined, .033).tf_luna_distance;
-    assert.equal(read(0), 620);
+    const read = (heading, tilt = 90, lift = 50) =>
+      mock.generate({ ...origin, heading, vx: 0, vy: 0, omega: 0 }, undefined, .033,
+        { tiltAngle: tilt, lifterHeight: lift }).tf_luna_distance;
+    // Arm mount at y=0.187, z=0.25; wall face y=0.90 -> 713mm.
+    assert.equal(read(0), 713);
     assert.equal(read(90), 1500);
     wall.position.set(.95, 0, .15);
-    assert.equal(read(90), 620);
-    wall.position.z = .4;
-    assert.equal(read(90), 1500);
-    wall.position.set(0, 2, .15);
-    assert.equal(read(0), 1500);
+    assert.equal(read(90), 713);
+    assert.equal(read(90, 0), 1500);
+    assert.equal(read(90, 90, 100), 1500);
+    assert.equal(read(90, 90, 0), 713);
+    wall.position.set(2.5, 0, .15);
+    assert.equal(read(90, 90, 50), 1500);
   } finally {
     resetNoiseConfig();
   }
@@ -87,7 +100,7 @@ test('camera pivot, arm rotation, heading, travel and model agree', () => {
   const east = cameraPose({ ...origin, heading: 90 }, 90, 100);
   close(east.x, 187); close(east.y, 20); close(east.z, 330); close(east.look.x, 1);
   const source = fs.readFileSync(path.join(srcRoot, 'engine/robot-model.ts'), 'utf8');
-  for (const name of ['SENSOR_MOUNTS.tf_luna', 'CAMERA_MOUNT', 'pivotHeight']) assert.ok(source.includes(name));
+  for (const name of ['TF_LUNA_MOUNT', 'CAMERA_MOUNT', 'pivotHeight']) assert.ok(source.includes(name));
   const model = engine('robot-model.ts');
   const { parts } = model.createRobotModel();
   const frustum = engine('sensor-labels.ts').createCameraFrustum();

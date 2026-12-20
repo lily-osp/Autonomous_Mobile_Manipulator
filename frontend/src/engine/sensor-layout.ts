@@ -1,5 +1,5 @@
 // Robot-local mounts in meters; bearings and heading clockwise from +Y.
-export interface SensorMount { x: number; y: number; z: number; bearingDeg: number; maxRange: number; maxRangeMm: number; kind: 'ir' | 'ultra' | 'line' | 'tof'; }
+export interface SensorMount { x: number; y: number; z: number; bearingDeg: number; maxRange: number; maxRangeMm: number; kind: 'ir' | 'ultra' | 'line'; }
 const mount = (x: number, y: number, bearingDeg = 0, maxRange = 0, z = 0.12, kind: SensorMount['kind'] = 'ir'): Readonly<SensorMount> =>
   Object.freeze({ x, y, z, bearingDeg, maxRange, maxRangeMm: maxRange, kind });
 export const SENSOR_MOUNTS = Object.freeze({
@@ -14,7 +14,6 @@ export const SENSOR_MOUNTS = Object.freeze({
   line_left: mount(-0.048, 0.15, 0, 0, 0.025, 'line'),
   line_center: mount(0, 0.15, 0, 0, 0.025, 'line'),
   line_right: mount(0.048, 0.15, 0, 0, 0.025, 'line'),
-  tf_luna: mount(0, 0.28, 0, 1500, 0.13, 'tof'),
 });
 export function headingToDir(heading: number) {
   const h = heading * Math.PI / 180;
@@ -34,11 +33,45 @@ export function worldDirFromBearing(bearingDeg: number, heading: number) {
 
 export type SensorName = keyof typeof SENSOR_MOUNTS;
 
+// Gripper assembly pivots around robot-local X; tilt 0 points the arm up (+Z),
+// 90 points it forward (+Y), and 145 points it down-forward.
 export const GRIPPER_PIVOT = Object.freeze({ x: 0, y: 0.185, baseZ: 0.19, travel: 0.16 });
 export function pivotHeight(lifterPct: number) {
   return GRIPPER_PIVOT.baseZ + Math.max(0, Math.min(100, lifterPct)) / 100 * GRIPPER_PIVOT.travel;
 }
-// Optical centre relative to the pivot before Rx(-tilt).
+export interface ArmMount { x: number; y: number; z: number; maxRangeMm: number; }
+export interface ArmPose {
+  x: number; y: number; z: number;
+  forward: { x: number; y: number; z: number };
+  right: { x: number; y: number; z: number };
+  up: { x: number; y: number; z: number };
+}
+// Offsets are gripper-assembly local coordinates (metres); the beam/optical axis is local +Z.
 export const CAMERA_MOUNT = Object.freeze({
   x: -0.020, y: 0.020, z: 0.002, fovDeg: 60, verticalFovDeg: 46, maxRangeMm: 3000, kind: 'camera',
 });
+export const TF_LUNA_MOUNT = Object.freeze({
+  x: 0.020, y: 0.020, z: 0.002, maxRangeMm: 1500, kind: 'tof',
+});
+export function armMountPose(
+  robot: { x: number; y: number; heading: number },
+  mount: { x: number; y: number; z: number },
+  tiltAngle: number,
+  lifterHeight: number
+): ArmPose {
+  const rad = Math.PI / 180;
+  const s = Math.sin(tiltAngle * rad), c = Math.cos(tiltAngle * rad);
+  const offset = localToWorld(
+    GRIPPER_PIVOT.x + mount.x,
+    GRIPPER_PIVOT.y + mount.y * c + mount.z * s,
+    robot.heading
+  );
+  return {
+    x: robot.x + offset.x * 1000,
+    y: robot.y + offset.y * 1000,
+    z: (pivotHeight(lifterHeight) - mount.y * s + mount.z * c) * 1000,
+    forward: { ...localToWorld(0, s, robot.heading), z: c },
+    right: { ...localToWorld(1, 0, robot.heading), z: 0 },
+    up: { ...localToWorld(0, -c, robot.heading), z: s },
+  };
+}

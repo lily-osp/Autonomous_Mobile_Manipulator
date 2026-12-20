@@ -1,6 +1,6 @@
 // Robot 3D model — hexagonal chassis, 3 omni wheels with rollers, 6 IR sensors,
 // 2 ultrasonic modules, 3 line sensors, twin lifter rails + carriage, tilting
-// gripper arm with camera, fixed nose-mounted TF-Luna.
+// gripper arm with camera and TF-Luna single-point LiDAR.
 //
 // Coordinate system (Z-up, matches ROS2):
 //   +Y = FRONT   +X = RIGHT   +Z = UP
@@ -8,7 +8,7 @@
 //   Body occupies z = 0 → 0.12  (12cm tall)
 
 import * as THREE from 'three';
-import { SENSOR_MOUNTS, CAMERA_MOUNT, GRIPPER_PIVOT, pivotHeight } from './sensor-layout';
+import { SENSOR_MOUNTS, CAMERA_MOUNT, TF_LUNA_MOUNT, GRIPPER_PIVOT, pivotHeight } from './sensor-layout';
 import type { RobotModelParts } from '../types/twin';
 
 const DEG = Math.PI / 180;
@@ -277,24 +277,6 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     lineSensors.push(s);
   });
 
-  // The optical face and simulated ray share the fixed chassis mount.
-  const mount = SENSOR_MOUNTS.tf_luna;
-  const nose = new THREE.Group();
-  nose.name = 'tf_luna';
-  nose.position.set(mount.x, mount.y, mount.z);
-  nose.rotation.z = -mount.bearingDeg * DEG;
-  const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.090, 0.010), steel);
-  bracket.position.set(0, -0.050, -0.018);
-  const tfHousing = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.023, 0.026), darkMetal);
-  tfHousing.position.y = -0.012;
-  const tfLens = new THREE.Mesh(new THREE.CircleGeometry(0.008, 24), usLensMat);
-  tfLens.name = 'tf_luna_lens';
-  tfLens.rotation.x = -Math.PI / 2;
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.009, 0.001, 8, 24), cyanGlow);
-  rim.rotation.x = tfLens.rotation.x;
-  nose.add(bracket, tfHousing, tfLens, rim);
-  group.add(nose);
-
   // ── 7. LIFTER MASTS — twin rails with base feet + top beam ──────────────
   const MAST_H = 0.34;
   const MAST_BOT = 0.10;
@@ -413,6 +395,23 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   lens.position.z = 0.0002;
   camera.add(housing, bezel, lens);
   gripperAssembly.add(camera);
+
+  // TF-Luna single-point LiDAR — mounted on the arm opposite the camera, beam along +Z.
+  const tfLuna = new THREE.Group();
+  tfLuna.name = 'tf_luna';
+  tfLuna.position.set(TF_LUNA_MOUNT.x, TF_LUNA_MOUNT.y, TF_LUNA_MOUNT.z);
+  const tfHousing = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.016, 0.016), darkMetal);
+  tfHousing.position.z = -0.012;
+  const tfBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 0.004, 24), steel);
+  tfBezel.rotation.x = Math.PI / 2;
+  tfBezel.position.z = -0.002;
+  const tfLens = new THREE.Mesh(new THREE.CircleGeometry(0.005, 24), cyanGlow);
+  tfLens.name = 'tf_luna_lens';
+  tfLens.position.z = 0.0002;
+  const tfRim = new THREE.Mesh(new THREE.TorusGeometry(0.0068, 0.001, 8, 24), cyanGlow);
+  tfRim.position.z = 0.001;
+  tfLuna.add(tfHousing, tfBezel, tfLens, tfRim);
+  gripperAssembly.add(tfLuna);
 
   group.add(gripperAssembly);
 

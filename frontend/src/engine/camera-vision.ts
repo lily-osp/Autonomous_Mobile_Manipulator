@@ -1,7 +1,7 @@
 import type { Obstacle } from '../types/twin';
 import type { KinematicState } from './physics';
 import type { ScenarioObject } from './scenario';
-import { CAMERA_MOUNT as mount, GRIPPER_PIVOT, localToWorld, pivotHeight } from './sensor-layout';
+import { CAMERA_MOUNT as mount, armMountPose } from './sensor-layout';
 
 type Pose2D = Pick<KinematicState, 'x' | 'y' | 'heading'>;
 type Point = { x: number; y: number };
@@ -11,15 +11,10 @@ const halfWidth = Math.tan(mount.fovDeg * rad / 2);
 const halfHeight = Math.tan(mount.verticalFovDeg * rad / 2);
 
 export function cameraPose(robot: Pose2D, tiltAngle: number, lifterHeight: number) {
-  const s = Math.sin(tiltAngle * rad), c = Math.cos(tiltAngle * rad);
-  const offset = localToWorld(GRIPPER_PIVOT.x + mount.x,
-    GRIPPER_PIVOT.y + mount.y * c + mount.z * s, robot.heading);
+  const pose = armMountPose(robot, mount, tiltAngle, lifterHeight);
   return {
-    x: robot.x + offset.x * 1000, y: robot.y + offset.y * 1000,
-    z: (pivotHeight(lifterHeight) - mount.y * s + mount.z * c) * 1000,
-    look: { ...localToWorld(0, s, robot.heading), z: c },
-    right: { ...localToWorld(1, 0, robot.heading), z: 0 },
-    up: { ...localToWorld(0, -c, robot.heading), z: s },
+    x: pose.x, y: pose.y, z: pose.z,
+    look: pose.forward, right: pose.right, up: pose.up,
   };
 }
 

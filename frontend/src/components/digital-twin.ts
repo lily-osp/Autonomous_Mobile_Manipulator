@@ -21,7 +21,7 @@ import { planRRT, type RRTResult, type Point, type RRTNode } from '../engine/rrt
 import { WorldState } from '../state/world-state';
 import { createOccupancyGridRenderer, type OccupancyGridRenderer } from '../engine/occupancy-grid';
 import { MockSensorGenerator, type MockSensorData } from '../engine/mock-sensors';
-import { SENSOR_MOUNTS, type SensorName } from '../engine/sensor-layout';
+import { SENSOR_MOUNTS, TF_LUNA_MOUNT, type SensorName } from '../engine/sensor-layout';
 import { LineFollowerController } from '../engine/line-follower';
 import { TwinWallFollower } from '../engine/wall-follower';
 
@@ -125,7 +125,7 @@ export function initDigitalTwin(container: HTMLElement) {
 
   addLaserArcsToScene(laserArcs, robotGroup);
   addUltrasonicConesToScene(ultraCones, robotGroup);
-  robotGroup.add(tfLuna.group);
+  robotParts.gripperAssembly.add(tfLuna.group);
 
   cameraFrustum = createCameraFrustum();
   cameraFrustum.visible = false;
@@ -141,6 +141,12 @@ export function initDigitalTwin(container: HTMLElement) {
     sensorLabels!.set(key, label);
     robotGroup!.add(label);
   });
+  const tfLabel = createSensorLabel('---', new THREE.Vector3(
+    TF_LUNA_MOUNT.x, TF_LUNA_MOUNT.y + 0.035, TF_LUNA_MOUNT.z + 0.020
+  ));
+  tfLabel.visible = labelsVisible;
+  sensorLabels.set('tf_luna', tfLabel);
+  robotParts.gripperAssembly.add(tfLabel);
 
   setupClickToMove(scene);
 
@@ -871,7 +877,10 @@ export function startSimulation(presetName?: string) {
     const vision = cameraVision(simPos, state.tiltAngle, state.lifterHeight, rrtObstacles, targets, scenario?.lineTrack);
     let sensorReadings: MockSensorData | null = null;
     if (mockSensors) {
-      sensorReadings = mockSensors.generate(physicsEngine.getState(), undefined, dt);
+      sensorReadings = mockSensors.generate(
+        physicsEngine.getState(), undefined, dt,
+        { tiltAngle: state.tiltAngle, lifterHeight: state.lifterHeight }
+      );
     }
 
     if (autoMode === 'line' && sensorReadings) {

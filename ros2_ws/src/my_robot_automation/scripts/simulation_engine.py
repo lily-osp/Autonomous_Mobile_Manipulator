@@ -41,8 +41,6 @@ SENSOR_GEOMETRY = {
         'front_right': {'x': 0.095, 'y': 0.1645, 'angle': 30},
     },
 }
-TF_LUNA_MOUNT = {'x': 0.0, 'y': 0.28, 'angle': 0}
-TF_LUNA_HEIGHT_M = 0.13
 
 LINE_SENSORS = {'line_left': -0.048, 'line_center': 0.0, 'line_right': 0.048}
 LINE_SENSOR_Y = 0.15
@@ -51,7 +49,7 @@ LINE_ADC_MARK = 900
 
 LASER_MAX_MM = 1500
 ULTRA_MAX_MM = 4000
-TF_LUNA_MAX_MM = 1500
+TF_LUNA_MAX_MM = int(perception.TF_LUNA_MAX_RANGE_M * 1000)
 
 ROBOT_RADIUS = 0.23
 OBSTACLE_CLEARANCE = 0.35
@@ -296,33 +294,48 @@ class SimulationEngine:
             return max_mm
         return round(max(0.0, min(float(max_mm), value)))
 
-    def get_lidar_reading(self) -> float:
-        """Noiseless TF-Luna distance in metres along the nose-mounted ray."""
+    def get_lidar_reading(self, tilt_deg: float = perception.DEFAULT_TILT_DEG,
+                          lifter_pct: float = perception.DEFAULT_LIFTER_PCT) -> float:
+        """Noiseless TF-Luna distance in metres along the arm-mounted beam."""
         with self._lock:
             return perception.tf_luna_range(
                 self.x, self.y, self.heading, self.obstacles,
                 max_range_m=TF_LUNA_MAX_MM / 1000.0,
-                mount=(TF_LUNA_MOUNT['x'], TF_LUNA_MOUNT['y']),
-                angle=TF_LUNA_MOUNT['angle'])
+                tilt_deg=tilt_deg, lifter_pct=lifter_pct)
 
     def get_perception(self, tilt_deg: float = perception.DEFAULT_TILT_DEG,
                        lifter_pct: float = perception.DEFAULT_LIFTER_PCT) -> Dict:
         with self._lock:
-            distance = self.get_lidar_reading()
+            distance = self.get_lidar_reading(tilt_deg, lifter_pct)
             camera = perception.camera_vision(
                 self.x, self.y, self.heading, self.obstacles, tilt_deg=tilt_deg, lifter_pct=lifter_pct)
+        pose = camera['pose']
         return {
             'lidar': {
                 'type': 'tf_luna',
                 'single_point': True,
-                'mount': {**TF_LUNA_MOUNT, 'z': TF_LUNA_HEIGHT_M},
-                'max_range_m': TF_LUNA_MAX_MM / 1000.0,
+                'mount': {
+                    'frame': 'gripper_arm',
+                    'x': perception.TF_LUNA_OFFSET[0],
+                    'y': perception.TF_LUNA_OFFSET[1],
+                    'z': perception.TF_LUNA_OFFSET[2],
+                    'pivot': {
+                        'x': 0.0,
+                        'y': perception.GRIPPER_PIVOT_Y,
+                        'z': round(perception.GRIPPER_PIVOT_BASE_Z
+                                   + pose['lifter_pct'] / 100 * perception.LIFTER_TRAVEL_M, 4),
+                    },
+                    'tilt_deg': pose['tilt_deg'],
+                    'lifter_pct': pose['lifter_pct'],
+                },
+                'max_range_m': perception.TF_LUNA_MAX_RANGE_M,
                 'distance_m': round(distance, 3),
             },
             'camera': camera,
         }
 
-    def get_sensors(self) -> Dict:
+    def get_sensors(self, tilt_deg: float = perception.DEFAULT_TILT_DEG,
+                    lifter_pct: float = perception.DEFAULT_LIFTER_PCT) -> Dict:
         with self._lock:
             sensors = {}
             for name, mount in SENSOR_GEOMETRY['laser'].items():
@@ -349,8 +362,11 @@ class SimulationEngine:
             sensors['imu_pitch'] = round(math.sin(self._time * 0.1) * 3.0, 1)
             sensors['imu_roll'] = round(math.cos(self._time * 0.1) * 5.0, 1)
 
-            sensors['tf_luna_distance'] = self._noisy_mm(
-                self._range_mm(TF_LUNA_MOUNT, TF_LUNA_MAX_MM), 10, TF_LUNA_MAX_MM)
+            tf_range_mm = perception.tf_luna_range(
+                self.x, self.y, self.heading, self.obstacles,
+                max_range_m=TF_LUNA_MAX_MM / 1000.0,
+                tilt_deg=tilt_deg, lifter_pct=lifter_pct) * 1000.0
+            sensors['tf_luna_distance'] = self._noisy_mm(tf_range_mm, 10, TF_LUNA_MAX_MM)
 
             return sensors
 

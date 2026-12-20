@@ -54,7 +54,7 @@ class SimulationContracts(unittest.TestCase):
         expected = (0.9 - 0.1645) / math.cos(math.radians(30)) * 1000
         self.assertLess(abs(sensors["ultra_front_left"] - expected), 160)
         self.assertLess(abs(sensors["ultra_front_right"] - expected), 160)
-        self.assertTrue(580 <= sensors["tf_luna_distance"] <= 660)
+        self.assertTrue(640 <= sensors["tf_luna_distance"] <= 790)
         self.assertGreater(sensors["laser_left_front"], 1400)
         self.assertGreater(sensors["laser_right_front"], 1400)
         self.assertLess(sensors["line_center"], 512)
@@ -86,13 +86,30 @@ class CrossLayerContracts(unittest.TestCase):
             expected[f"laser_{name}"] = cfg
         for name, cfg in sim_mod.SENSOR_GEOMETRY["ultra"].items():
             expected[f"ultra_{name}"] = cfg
-        self.assertGreaterEqual(len(mounts), 9)
+        self.assertGreaterEqual(len(mounts), 11)
+        self.assertNotIn("tf_luna", mounts)
         for key, cfg in expected.items():
             self.assertIn(key, mounts)
             self.assertAlmostEqual(mounts[key]["x"], cfg["x"], places=6)
             self.assertAlmostEqual(mounts[key]["y"], cfg["y"], places=6)
             self.assertAlmostEqual(mounts[key]["angle"], cfg["angle"], places=6)
-        self.assertAlmostEqual(mounts["tf_luna"]["y"], sim_mod.TF_LUNA_MOUNT["y"], places=6)
+        arm_tf = re.search(
+            r"export const TF_LUNA_MOUNT = Object\.freeze\(\{\s*"
+            r"x:\s*(-?[\d.]+),\s*y:\s*(-?[\d.]+),\s*z:\s*(-?[\d.]+),\s*maxRangeMm:\s*(\d+)", ts)
+        self.assertIsNotNone(arm_tf)
+        self.assertEqual(
+            tuple(float(arm_tf.group(i)) for i in (1, 2, 3)),
+            sim_mod.perception.TF_LUNA_OFFSET,
+        )
+        self.assertEqual(int(arm_tf.group(4)), int(sim_mod.perception.TF_LUNA_MAX_RANGE_M * 1000))
+        arm_cam = re.search(
+            r"export const CAMERA_MOUNT = Object\.freeze\(\{\s*"
+            r"x:\s*(-?[\d.]+),\s*y:\s*(-?[\d.]+),\s*z:\s*(-?[\d.]+)", ts)
+        self.assertIsNotNone(arm_cam)
+        self.assertEqual(
+            tuple(float(arm_cam.group(i)) for i in (1, 2, 3)),
+            sim_mod.perception.CAMERA_OFFSET,
+        )
 
     def test_firmware_commands_match_backend_whitelist(self):
         ino = (ROOT / "for_the_mega/omni_motor_control/omni_motor_control.ino").read_text()

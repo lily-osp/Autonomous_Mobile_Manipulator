@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SENSOR_MOUNTS, localDirFromBearing, type SensorMount } from './sensor-layout';
+import { SENSOR_MOUNTS, TF_LUNA_MOUNT, localDirFromBearing, type SensorMount } from './sensor-layout';
 export interface SensorArcMesh {
   group: THREE.Group;
   arc: THREE.Line;
@@ -45,13 +45,38 @@ export function updateSensorArcs(sensors: Record<string,number>,arcs: Map<string
   }
 }
 export function createTfLunaRay(): TfLunaRay {
-  const b=beam(SENSOR_MOUNTS.tf_luna,0xff00ff);
-  return {group:b.group,line:b.arc,hitPoint:b.hitPoint};
+  // Parented to the tilting gripper assembly; beam runs along local +Z.
+  const group = new THREE.Group();
+  group.position.set(TF_LUNA_MOUNT.x, TF_LUNA_MOUNT.y, TF_LUNA_MOUNT.z);
+  const length = TF_LUNA_MOUNT.maxRangeMm * 0.001;
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, length)]),
+    new THREE.LineBasicMaterial({ color: 0xff00ff, transparent: true, opacity: 0.55 })
+  );
+  const hitPoint = new THREE.Mesh(
+    new THREE.SphereGeometry(0.012, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xff00ff, emissive: 0xff00ff, emissiveIntensity: 0.6 })
+  );
+  hitPoint.position.set(0, 0, length);
+  group.add(line, hitPoint);
+  return { group, line, hitPoint };
 }
-export function updateTfLunaRay(tf: TfLunaRay,distMm: number) {
-  const { maxRangeMm, bearingDeg } = SENSOR_MOUNTS.tf_luna;
-  const distance = Number.isFinite(distMm) ? Math.max(0, Math.min(maxRangeMm, distMm)) : maxRangeMm;
-  setDistance({group:tf.group,arc:tf.line,hitPoint:tf.hitPoint,distance},distance,bearingDeg,0xff00ff);
+export function updateTfLunaRay(tf: TfLunaRay, distMm: number) {
+  const max = TF_LUNA_MOUNT.maxRangeMm;
+  const distance = Number.isFinite(distMm) ? Math.max(0, Math.min(max, distMm)) : max;
+  const length = distance * 0.001;
+  const positions = tf.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+  positions.setXYZ(0, 0, 0, 0);
+  positions.setXYZ(1, 0, 0, length);
+  positions.needsUpdate = true;
+  tf.line.geometry.computeBoundingSphere();
+  tf.hitPoint.position.set(0, 0, length);
+  const ratio = distance / max;
+  const color = ratio < 0.15 ? 0xff2222 : ratio < 0.3 ? 0xff8800 : 0xff00ff;
+  (tf.line.material as THREE.LineBasicMaterial).color.setHex(color);
+  const mat = tf.hitPoint.material as THREE.MeshStandardMaterial;
+  mat.color.setHex(color);
+  mat.emissive.setHex(color);
 }
 export function addLaserArcsToScene(arcs: Map<string,SensorArcMesh>,parent: THREE.Object3D) {
   arcs.forEach(arc=>parent.add(arc.group));

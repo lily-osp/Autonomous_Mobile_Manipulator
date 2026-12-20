@@ -12,8 +12,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import perception  # noqa: E402
 from app import FlaskApp  # noqa: E402
-from simulation_engine import (  # noqa: E402
-    TF_LUNA_MAX_MM, TF_LUNA_MOUNT, SimulationEngine, reset_engine)
+from simulation_engine import TF_LUNA_MAX_MM, SimulationEngine, reset_engine  # noqa: E402
 
 
 def box(x, y, w=0.4, h=0.4, **extra):
@@ -28,20 +27,32 @@ class TfLunaTests(unittest.TestCase):
     def test_empty_world_returns_max_range(self):
         self.assertEqual(perception.tf_luna_range(0, 0, 0, []), 1.5)
 
-    def test_ray_starts_at_nose(self):
-        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 0, [box(0, 1)]), 0.52)
-        for behind_or_beside in (box(0, -1), box(1, 0.28)):
+    def test_arm_ray_hits_ahead_from_arm_offset(self):
+        # Gripper arm at tilt 90/lifter 50: x=0.020, y=0.187, z=0.25, forward +Y.
+        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 0, [box(0, 1)]), 0.613)
+        for behind_or_beside in (box(0, -1), box(1, 0)):
             self.assertEqual(perception.tf_luna_range(0, 0, 0, [behind_or_beside]), 1.5)
 
-    def test_heading_rotates_mount_and_ray(self):
-        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 90, [box(1, 0)]), 0.52)
-        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 180, [box(0, -1)]), 0.52)
+    def test_heading_rotates_arm_mount_and_ray(self):
+        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 90, [box(1, 0)]), 0.613)
+        self.assertAlmostEqual(perception.tf_luna_range(0, 0, 180, [box(0, -1)]), 0.613)
 
-    def test_matches_engine_ray_and_sensor(self):
+    def test_tilt_and_lifter_change_what_the_lidar_sees(self):
+        low_wall = box(0, 1, height=0.2)
+        self.assertAlmostEqual(
+            perception.tf_luna_range(0, 0, 0, [low_wall], tilt_deg=90, lifter_pct=0), 0.613)
+        self.assertEqual(
+            perception.tf_luna_range(0, 0, 0, [low_wall], tilt_deg=90, lifter_pct=100), 1.5)
+        self.assertEqual(
+            perception.tf_luna_range(0, 0, 0, [box(0, 1)], tilt_deg=0), 1.5)
+
+    def test_matches_engine_lidar_and_sensor(self):
         engine = SimulationEngine()
         for pose in ((0, 0, 90), (0.3, 1.5, 7), (-0.6, 0.2, 0), (0, -2, 33)):
             engine.set_position(*pose)
-            expected = engine._range_mm(TF_LUNA_MOUNT, TF_LUNA_MAX_MM) / 1000
+            expected = perception.tf_luna_range(
+                engine.x, engine.y, engine.heading, engine.obstacles,
+                tilt_deg=perception.DEFAULT_TILT_DEG, lifter_pct=perception.DEFAULT_LIFTER_PCT)
             self.assertAlmostEqual(engine.get_lidar_reading(), expected, msg=pose)
             with mock.patch("simulation_engine.random.gauss", return_value=0.0):
                 sensed = engine.get_sensors()["tf_luna_distance"] / 1000
@@ -124,9 +135,14 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(state["lidar"], {
             "type": "tf_luna",
             "single_point": True,
-            "mount": {"x": 0.0, "y": 0.28, "z": 0.13, "angle": 0},
+            "mount": {
+                "frame": "gripper_arm",
+                "x": 0.02, "y": 0.02, "z": 0.002,
+                "pivot": {"x": 0.0, "y": 0.185, "z": 0.27},
+                "tilt_deg": 90.0, "lifter_pct": 50.0,
+            },
             "max_range_m": 1.5,
-            "distance_m": 0.32,
+            "distance_m": 0.413,
         })
         self.assertIn(0, [o["index"] for o in state["camera"]["visible_objects"]])
         json.dumps(state, allow_nan=False)
@@ -145,6 +161,9 @@ class RouteTests(unittest.TestCase):
         body = response.get_json()
         self.assertTrue(body["success"] and body["simulation_mode"])
         self.assertEqual((body["lidar"]["type"], body["lidar"]["single_point"]), ("tf_luna", True))
+        self.assertEqual(body["lidar"]["mount"]["frame"], "gripper_arm")
+        self.assertEqual(body["lidar"]["mount"]["tilt_deg"], 120.0)
+        self.assertEqual(body["lidar"]["mount"]["lifter_pct"], 100.0)
         self.assertEqual(body["lidar"]["distance_m"], 1.5)
         self.assertNotIn("scan", body["lidar"])
         self.assertNotIn("sectors", body["lidar"])

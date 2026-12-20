@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { KinematicState } from './physics';
-import { SENSOR_MOUNTS, localToWorld, worldDirFromBearing, type SensorMount } from './sensor-layout';
+import { SENSOR_MOUNTS, TF_LUNA_MOUNT, armMountPose, localToWorld, worldDirFromBearing, type SensorMount } from './sensor-layout';
 
 export interface MockSensorData {
   laser_left_front: number;
@@ -19,6 +19,8 @@ export interface MockSensorData {
   imu_pitch: number;
   imu_roll: number;
 }
+
+export interface SensorAttitude { tiltAngle?: number; lifterHeight?: number; }
 
 export interface NoiseConfig {
   laserSigma: number;
@@ -91,7 +93,7 @@ export class MockSensorGenerator {
     }
     return closest;
   }
-  generate(state: KinematicState,_scene?: THREE.Scene,dt?: number): MockSensorData {
+  generate(state: KinematicState,_scene?: THREE.Scene,dt?: number,attitude?: SensorAttitude): MockSensorData {
     if (this.generation!==resetGeneration) this.reset();
     if (dt !== undefined && (!Number.isFinite(dt) || dt < 0)) throw new RangeError('Invalid sensor timestep');
     const now=performance.now();
@@ -113,10 +115,19 @@ export class MockSensorGenerator {
         result[key]=onLine?Math.round(900+Math.random()*123):Math.round(180+Math.random()*40);
       } else {
         const us=key.startsWith('ultra_');
-        result[key==='tf_luna'?'tf_luna_distance':key]=noisy(this.range(mount,state,us?12:key==='tf_luna'?0:3),
+        result[key]=noisy(this.range(mount,state,us?12:3),
           us?noiseConfig.ultraSigma:noiseConfig.laserSigma,mount.maxRange);
       }
     }
+    // TF-Luna is mounted on the tilting gripper assembly alongside the camera.
+    const arm = armMountPose(state, TF_LUNA_MOUNT,
+      attitude?.tiltAngle ?? 90, attitude?.lifterHeight ?? 50);
+    const tfOrigin = new THREE.Vector3(arm.x * 0.001, arm.y * 0.001, arm.z * 0.001);
+    const tfDir = new THREE.Vector3(arm.forward.x, arm.forward.y, arm.forward.z).normalize();
+    const tfRay = new THREE.Raycaster(tfOrigin, tfDir, 0, TF_LUNA_MOUNT.maxRangeMm * 0.001);
+    const tfHit = tfRay.intersectObjects(this.obstacleMeshes, false)[0];
+    const tfRange = tfHit ? Math.min(TF_LUNA_MOUNT.maxRangeMm, tfHit.distance * 1000) : TF_LUNA_MOUNT.maxRangeMm;
+    result.tf_luna_distance = noisy(tfRange, noiseConfig.laserSigma, TF_LUNA_MOUNT.maxRangeMm);
     if (result.ultra_front_left<noiseConfig.ultraCrosstalkThreshold && result.ultra_front_right<noiseConfig.ultraCrosstalkThreshold) {
       const delta=Math.abs(result.ultra_front_left-result.ultra_front_right)*noiseConfig.ultraCrosstalkInfluence;
       for (const key of ['ultra_front_left','ultra_front_right'])

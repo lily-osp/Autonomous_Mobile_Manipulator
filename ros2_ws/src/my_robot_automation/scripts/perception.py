@@ -1,4 +1,4 @@
-"""Deterministic TF-Luna and camera perception geometry for the simulation.
+"""Deterministic arm-mounted TF-Luna and camera perception geometry for the simulation.
 
 Robot frame: +X right, +Y forward, +Z up. Headings and bearings are clockwise from +Y.
 Obstacle boxes are {x, y, w, h} in metres, where w/h are the X/Y footprint extents
@@ -8,13 +8,13 @@ and the optional 'height' is the vertical size.
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-TF_LUNA_MOUNT = (0.0, 0.28)
-TF_LUNA_MAX_RANGE_M = 1.5
-
 GRIPPER_PIVOT_Y = 0.185
 GRIPPER_PIVOT_BASE_Z = 0.19
 LIFTER_TRAVEL_M = 0.16
+# Both sensors sit on the tilting gripper arm, beam/optical axis along arm local +Z.
 CAMERA_OFFSET = (-0.020, 0.020, 0.002)
+TF_LUNA_OFFSET = (0.020, 0.020, 0.002)
+TF_LUNA_MAX_RANGE_M = 1.5
 CAMERA_FOV_H_DEG = 60.0
 CAMERA_FOV_V_DEG = 46.0
 CAMERA_MAX_RANGE_M = 3.0
@@ -78,12 +78,12 @@ def _boxes(obstacles, origin: Point, max_range: float) -> List[Box]:
     return boxes
 
 
-def _ray_box(origin: Point, direction: Point, box: Box) -> Optional[float]:
-    """Slab test: entry distance along a unit ray, 0 if the origin is inside, None on miss."""
-    _, cx, cy, w, h, _ = box
+def _ray_box(origin: Vector, direction: Vector, box: Box) -> Optional[float]:
+    """3D slab test: entry distance along a unit ray, 0 if inside, None on miss."""
+    _, cx, cy, w, h, height = box
     enter, leave = 0.0, math.inf
-    for start, step, center, size in ((origin[0], direction[0], cx, w), (origin[1], direction[1], cy, h)):
-        low, high = center - size / 2, center + size / 2
+    bounds = ((cx - w / 2, cx + w / 2), (cy - h / 2, cy + h / 2), (0.0, height))
+    for start, step, (low, high) in zip(origin, direction, bounds):
         if abs(step) < 1e-9:
             if not low <= start <= high:
                 return None
@@ -96,38 +96,44 @@ def _ray_box(origin: Point, direction: Point, box: Box) -> Optional[float]:
     return enter
 
 
-def tf_luna_range(x, y, heading_deg, obstacles, max_range_m=TF_LUNA_MAX_RANGE_M,
-                  mount=TF_LUNA_MOUNT, angle=0.0) -> float:
-    """Noiseless single-point range in metres, or max_range_m on a miss.
-
-    mount is robot-local (right, forward) metres; angle is clockwise from the heading.
-    """
-    x, y, heading_deg = _require_pose(x, y, heading_deg)
-    max_range = max(0.0, _number(max_range_m, TF_LUNA_MAX_RANGE_M))
-    origin = _to_world(x, y, heading_deg, *mount)
-    bearing = math.radians(heading_deg + _number(angle, 0.0))
-    direction = (math.sin(bearing), math.cos(bearing))
-    hits = (_ray_box(origin, direction, box) for box in _boxes(obstacles, origin, max_range))
-    return min([max_range, *(d for d in hits if d is not None)])
-
-
-def camera_pose(x, y, heading_deg, tilt_deg=DEFAULT_TILT_DEG, lifter_pct=DEFAULT_LIFTER_PCT) -> Dict:
-    """Optical centre and view axis; tilt 0 looks up, 90 forward, 145 down-forward."""
+def _arm_pose(x, y, heading_deg, offset, tilt_deg, lifter_pct) -> Dict:
     x, y, heading_deg = _require_pose(x, y, heading_deg)
     tilt = _clamp(tilt_deg, 0.0, TILT_MAX_DEG, DEFAULT_TILT_DEG)
     lifter = _clamp(lifter_pct, 0.0, 100.0, DEFAULT_LIFTER_PCT)
     sin_t, cos_t = math.sin(math.radians(tilt)), math.cos(math.radians(tilt))
-    off_x, off_y, off_z = CAMERA_OFFSET
+    off_x, off_y, off_z = offset
     wx, wy = _to_world(x, y, heading_deg, off_x, GRIPPER_PIVOT_Y + off_y * cos_t + off_z * sin_t)
     wz = GRIPPER_PIVOT_BASE_Z + lifter / 100 * LIFTER_TRAVEL_M - off_y * sin_t + off_z * cos_t
     fx, fy = _to_world(0.0, 0.0, heading_deg, 0.0, sin_t)
     return {
         'position': {'x': wx, 'y': wy, 'z': wz},
         'forward': {'x': fx, 'y': fy, 'z': cos_t},
-        'yaw_deg': heading_deg % 360,
-        'pitch_deg': 90.0 - tilt,
         'tilt_deg': tilt,
         'lifter_pct': lifter,
+    }
+
+
+def tf_luna_range(x, y, heading_deg, obstacles, max_range_m=TF_LUNA_MAX_RANGE_M,
+                  tilt_deg=DEFAULT_TILT_DEG, lifter_pct=DEFAULT_LIFTER_PCT) -> float:
+    """Noiseless single-point range in metres along the arm beam, or max_range_m on a miss."""
+    x, y, heading_deg = _require_pose(x, y, heading_deg)
+    max_range = max(0.0, _number(max_range_m, TF_LUNA_MAX_RANGE_M))
+    pose = _arm_pose(x, y, heading_deg, TF_LUNA_OFFSET, tilt_deg, lifter_pct)
+    origin = tuple(pose['position'][k] for k in ('x', 'y', 'z'))
+    direction = tuple(pose['forward'][k] for k in ('x', 'y', 'z'))
+    hits = (_ray_box(origin, direction, box)
+            for box in _boxes(obstacles, (origin[0], origin[1]), max_range))
+    return min([max_range, *(d for d in hits if d is not None)])
+
+
+def camera_pose(x, y, heading_deg, tilt_deg=DEFAULT_TILT_DEG, lifter_pct=DEFAULT_LIFTER_PCT) -> Dict:
+    """Optical centre and view axis; tilt 0 looks up, 90 forward, 145 down-forward."""
+    x, y, heading_deg = _require_pose(x, y, heading_deg)
+    pose = _arm_pose(x, y, heading_deg, CAMERA_OFFSET, tilt_deg, lifter_pct)
+    return {
+        **pose,
+        'yaw_deg': heading_deg % 360,
+        'pitch_deg': 90.0 - pose['tilt_deg'],
     }
 
 

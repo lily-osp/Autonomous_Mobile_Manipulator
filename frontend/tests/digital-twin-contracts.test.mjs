@@ -126,7 +126,7 @@ test('RRT path stays collision-free after simplification', () => {
   }
 });
 
-test('mock sensors use sensor mounts, obstacle-only rays and front TF-Luna', () => {
+test('mock sensors use sensor mounts, obstacle-only rays and arm TF-Luna', () => {
   const THREE = require('three');
   const { MockSensorGenerator, setNoiseConfig, resetNoiseConfig } = engine('mock-sensors.ts');
   resetNoiseConfig();
@@ -140,12 +140,13 @@ test('mock sensors use sensor mounts, obstacle-only rays and front TF-Luna', () 
   const gen = new MockSensorGenerator();
   gen.setObstacleMeshes([wall]);
   const state = { x: 0, y: 0, heading: 0, vx: 0, vy: 0, omega: 0 };
-  const data = gen.generate(state, undefined, 1 / 30);
+  const data = gen.generate(state, undefined, 1 / 30, { tiltAngle: 90, lifterHeight: 50 });
   // Front face at y=0.9; sensor at y=0.1645, bearing ±30°.
   const expected = (0.9 - 0.1645) / Math.cos(Math.PI / 6) * 1000;
   assert.ok(Math.abs(data.ultra_front_left - expected) < 45, `got ${data.ultra_front_left} expected ~${expected}`);
   assert.ok(Math.abs(data.ultra_front_right - expected) < 45);
-  assert.ok(data.tf_luna_distance > 580 && data.tf_luna_distance < 660, `tf ${data.tf_luna_distance}`);
+  // Arm mount at y=0.187; wall face at y=0.9; horizontal beam -> ~713mm.
+  assert.ok(data.tf_luna_distance > 690 && data.tf_luna_distance < 740, `tf ${data.tf_luna_distance}`);
   // Side IR sensors point sideways; wall ahead must not be seen.
   assert.equal(data.laser_left_front, 1500);
   assert.equal(data.laser_right_front, 1500);
