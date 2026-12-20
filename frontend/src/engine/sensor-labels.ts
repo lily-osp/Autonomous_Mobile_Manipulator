@@ -2,90 +2,19 @@
 
 import * as THREE from 'three';
 
-const FRUSTUM_COLOR = 0xff6b6b;
-const FRUSTUM_LENGTH = 0.8;
-const FRUSTUM_FOV = 60; // degrees
-const FRUSTUM_NEAR = 0.05;
-const FRUSTUM_FAR = FRUSTUM_LENGTH;
+import { CAMERA_MOUNT } from './sensor-layout';
 
 export function createCameraFrustum(): THREE.Group {
   const group = new THREE.Group();
-
-  // FOV cone wireframe
-  const fovRad = (FRUSTUM_FOV * Math.PI) / 180;
-  const halfFov = fovRad / 2;
-  const nearR = Math.tan(halfFov) * FRUSTUM_NEAR;
-  const farR = Math.tan(halfFov) * FRUSTUM_FAR;
-
-  // Near plane rectangle
-  const nearPoints = [
-    new THREE.Vector3(-nearR, FRUSTUM_NEAR, -nearR),
-    new THREE.Vector3(nearR, FRUSTUM_NEAR, -nearR),
-    new THREE.Vector3(nearR, FRUSTUM_NEAR, nearR),
-    new THREE.Vector3(-nearR, FRUSTUM_NEAR, nearR),
-    new THREE.Vector3(-nearR, FRUSTUM_NEAR, -nearR),
-  ];
-  const nearGeo = new THREE.BufferGeometry().setFromPoints(nearPoints);
-  const nearMat = new THREE.LineBasicMaterial({ color: FRUSTUM_COLOR, transparent: true, opacity: 0.5 });
-  const nearLine = new THREE.Line(nearGeo, nearMat);
-  group.add(nearLine);
-
-  // Far plane rectangle
-  const farPoints = [
-    new THREE.Vector3(-farR, FRUSTUM_FAR, -farR),
-    new THREE.Vector3(farR, FRUSTUM_FAR, -farR),
-    new THREE.Vector3(farR, FRUSTUM_FAR, farR),
-    new THREE.Vector3(-farR, FRUSTUM_FAR, farR),
-    new THREE.Vector3(-farR, FRUSTUM_FAR, -farR),
-  ];
-  const farGeo = new THREE.BufferGeometry().setFromPoints(farPoints);
-  const farMat = new THREE.LineBasicMaterial({ color: FRUSTUM_COLOR, transparent: true, opacity: 0.3 });
-  const farLine = new THREE.Line(farGeo, farMat);
-  group.add(farLine);
-
-  // Edge lines connecting near to far
-  const edges = [
-    [nearPoints[0], farPoints[0]],
-    [nearPoints[1], farPoints[1]],
-    [nearPoints[2], farPoints[2]],
-    [nearPoints[3], farPoints[3]],
-  ];
-
-  edges.forEach(([start, end]) => {
-    const edgeGeo = new THREE.BufferGeometry().setFromPoints([start, end]);
-    const edgeMat = new THREE.LineBasicMaterial({ color: FRUSTUM_COLOR, transparent: true, opacity: 0.4 });
-    const edgeLine = new THREE.Line(edgeGeo, edgeMat);
-    group.add(edgeLine);
-  });
-
-  // Camera body indicator
-  const bodyGeo = new THREE.BoxGeometry(0.03, 0.015, 0.025);
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: FRUSTUM_COLOR,
-    emissive: FRUSTUM_COLOR,
-    emissiveIntensity: 0.3,
-  });
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.position.set(0, FRUSTUM_NEAR * 0.5, 0);
-  group.add(body);
-
-  // Lens circle
-  const lensGeo = new THREE.RingGeometry(0.008, 0.012, 16);
-  const lensMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0xffffff,
-    emissiveIntensity: 0.5,
-    side: THREE.DoubleSide,
-  });
-  const lens = new THREE.Mesh(lensGeo, lensMat);
-  lens.position.set(0, FRUSTUM_NEAR, 0);
-  lens.rotation.x = Math.PI / 2;
-  group.add(lens);
-
-  // Position at front of robot
-  group.position.set(0, 0.25, 0.13);
-
-
+  const { x, y, z, fovDeg, verticalFovDeg, maxRangeMm } = CAMERA_MOUNT;
+  group.position.set(x, y, z);
+  const length = maxRangeMm / 1000;
+  const w = length * Math.tan(fovDeg * Math.PI / 360);
+  const h = length * Math.tan(verticalFovDeg * Math.PI / 360);
+  const corners = [[-w, -h], [w, -h], [w, h], [-w, h]].map(([u, v]) => new THREE.Vector3(u, v, length));
+  const points = corners.flatMap((corner, i) => [new THREE.Vector3(), corner, corner, corners[(i + 1) % 4]]);
+  group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0xffb761, transparent: true, opacity: 0.45, depthWrite: false })));
   return group;
 }
 

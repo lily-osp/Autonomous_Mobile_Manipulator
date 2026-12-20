@@ -6,6 +6,8 @@ import threading
 import time
 from typing import List, Dict, Optional, Tuple
 
+import perception
+
 logger = logging.getLogger(__name__)
 
 # Robot frame: +X right, +Y forward. World heading 0 = +Y, clockwise (toward +X) positive.
@@ -40,6 +42,7 @@ SENSOR_GEOMETRY = {
     },
 }
 TF_LUNA_MOUNT = {'x': 0.0, 'y': 0.28, 'angle': 0}
+TF_LUNA_HEIGHT_M = 0.13
 
 LINE_SENSORS = {'line_left': -0.048, 'line_center': 0.0, 'line_right': 0.048}
 LINE_SENSOR_Y = 0.15
@@ -292,6 +295,32 @@ class SimulationEngine:
         if not math.isfinite(value):
             return max_mm
         return round(max(0.0, min(float(max_mm), value)))
+
+    def get_lidar_reading(self) -> float:
+        """Noiseless TF-Luna distance in metres along the nose-mounted ray."""
+        with self._lock:
+            return perception.tf_luna_range(
+                self.x, self.y, self.heading, self.obstacles,
+                max_range_m=TF_LUNA_MAX_MM / 1000.0,
+                mount=(TF_LUNA_MOUNT['x'], TF_LUNA_MOUNT['y']),
+                angle=TF_LUNA_MOUNT['angle'])
+
+    def get_perception(self, tilt_deg: float = perception.DEFAULT_TILT_DEG,
+                       lifter_pct: float = perception.DEFAULT_LIFTER_PCT) -> Dict:
+        with self._lock:
+            distance = self.get_lidar_reading()
+            camera = perception.camera_vision(
+                self.x, self.y, self.heading, self.obstacles, tilt_deg=tilt_deg, lifter_pct=lifter_pct)
+        return {
+            'lidar': {
+                'type': 'tf_luna',
+                'single_point': True,
+                'mount': {**TF_LUNA_MOUNT, 'z': TF_LUNA_HEIGHT_M},
+                'max_range_m': TF_LUNA_MAX_MM / 1000.0,
+                'distance_m': round(distance, 3),
+            },
+            'camera': camera,
+        }
 
     def get_sensors(self) -> Dict:
         with self._lock:

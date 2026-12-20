@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { createScene, type TwinScene } from '../engine/scene';
 import { createRobotModel, updateGripper, updateTiltServo, updateLifter, updateLineSensors, updateWheelRotation } from '../engine/robot-model';
 import { createEnvironment } from '../engine/environment';
+import { cameraVision } from '../engine/camera-vision';
+import { segmentCollides } from '../engine/collision';
 import { createLaserArcs, createUltrasonicCones, createTfLunaRay, updateSensorArcs, updateTfLunaRay, addLaserArcsToScene, addUltrasonicConesToScene, type SensorArcMesh } from '../engine/sensor-viz';
 import { createPathLine, createReplayMarker } from '../engine/waypoint-viz';
 import { createCameraFrustum, createSensorLabel, updateSensorLabel, disposeSensorLabel } from '../engine/sensor-labels';
@@ -31,6 +33,21 @@ let ultraCones: Map<string, SensorArcMesh> | null = null;
 let tfLuna: { group: THREE.Group; line: THREE.Line; hitPoint: THREE.Mesh } | null = null;
 let unsubscribe: (() => void) | null = null;
 let containerEl: HTMLElement | null = null;
+let manualTilt: number | undefined;
+
+function restoreManualTilt() {
+  if (manualTilt !== undefined && getTwinState().tiltAngle === 125) updateTwinState({ tiltAngle: manualTilt });
+  manualTilt = undefined;
+}
+
+function clearPerception() {
+  updateTwinState({ perception: undefined });
+}
+
+function showPerception(enabled: boolean) {
+  if (cameraFrustum) cameraFrustum.visible = enabled;
+}
+
 let cameraFrustum: THREE.Group | null = null;
 let sensorLabels: Map<string, THREE.Sprite> | null = null;
 let currentPathGroup: THREE.Group | null = null;
@@ -112,12 +129,12 @@ export function initDigitalTwin(container: HTMLElement) {
 
   cameraFrustum = createCameraFrustum();
   cameraFrustum.visible = false;
-  robotGroup.add(cameraFrustum);
+  robotParts.gripperAssembly.add(cameraFrustum);
 
   sensorLabels = new Map();
   (Object.keys(SENSOR_MOUNTS) as SensorName[]).forEach((key) => {
     const mount = SENSOR_MOUNTS[key];
-    if (mount.kind !== 'ir' && mount.kind !== 'ultra') return;
+    if (mount.kind === 'line') return;
     const z = mount.kind === 'ultra' ? 0.20 : 0.22;
     const label = createSensorLabel('---', new THREE.Vector3(mount.x, mount.y, z));
     label.visible = labelsVisible;
@@ -199,11 +216,12 @@ export function initDigitalTwin(container: HTMLElement) {
     }
 
     if (tfLuna) {
-      updateTfLunaRay(tfLuna, state.sensors.tf_luna_distance || 1500);
+      updateTfLunaRay(tfLuna, state.sensors.tf_luna_distance);
     }
 
     if (sensorLabels) {
       const allSensors: Record<string, number> = {
+        tf_luna: state.sensors.tf_luna_distance,
         laser_left_front: state.sensors.laser_left_front,
         laser_left_back: state.sensors.laser_left_back,
         laser_right_front: state.sensors.laser_right_front,
@@ -222,9 +240,7 @@ export function initDigitalTwin(container: HTMLElement) {
       });
     }
 
-    if (cameraFrustum) {
-      cameraFrustum.visible = state.mode === 'ai';
-    }
+    showPerception(!!state.perception && (labelsVisible || state.mode === 'ai'));
 
     if (simMode === 'real') {
       updateWheelRotation(0, robotParts);
@@ -290,6 +306,7 @@ export function destroyDigitalTwin() {
   clearRRTVisualization();
   clearLineTrack();
   clearObstacleMeshes();
+  restoreManualTilt();
   autoMode = 'none';
   autoStatus = { mode: 'none', state: 'idle', detail: '' };
   baseObstacles = [];
@@ -317,7 +334,7 @@ export function destroyDigitalTwin() {
     scene.dispose();
     scene = null;
   }
-  updateTwinState({ mode: 'idle', connected: false });
+  updateTwinState({ mode: 'idle', connected: false, perception: undefined });
 }
 
 // --- Polling ---
@@ -612,11 +629,11 @@ function renderLineTrack(points: Array<{ x: number; y: number }>, widthMm = 60) 
   mockSensors?.setLineMeshes(lineMeshes);
 }
 
-function clearObstacleMeshes() {
+function clearObstacleMeshes(preserveDecor = false) {
   if (scene) {
     // Copy first: scene.remove() mutates scene.scene.children while iterating.
     const stale = scene.scene.children.filter(
-      (child) => child.userData.isTwinObstacle || child.userData.isTwinDecor
+      (child) => child.userData.isTwinObstacle || (!preserveDecor && child.userData.isTwinDecor)
     );
     stale.forEach((child) => {
       scene!.scene.remove(child);
@@ -669,7 +686,8 @@ function addObstacleMesh(obs: Obstacle, tag: 'isTwinObstacle' | 'isTwinDecor' = 
 }
 
 function rebuildSceneObstacles() {
-  clearObstacleMeshes();
+  clearPerception();
+  clearObstacleMeshes(true);
   const all = [...baseObstacles, ...mapObstacles];
   all.forEach((obs) => addObstacleMesh(obs, 'isTwinObstacle', true));
 
@@ -745,6 +763,7 @@ function simStep(dt: number) {
 export function startSimulation(presetName?: string) {
   if (!scene) return;
 
+  clearPerception();
   simMode = 'simulation';
   stopRealPolling();
   const gen = ++simGeneration;
@@ -752,6 +771,7 @@ export function startSimulation(presetName?: string) {
   followWaypoints = [];
   followIndex = 0;
   stuckFrameCount = 0;
+  restoreManualTilt();
   autoMode = 'none';
   autoStatus = { mode: 'none', state: 'idle', detail: '' };
   lineController.reset();
@@ -804,6 +824,10 @@ export function startSimulation(presetName?: string) {
       x: o.x * 0.001, y: o.y * 0.001, w: o.width * 0.001, h: o.depth * 0.001,
     }))).catch(() => {});
   } else {
+    baseObstacles = [];
+    mapObstacles.forEach(obs => addObstacleMesh(obs));
+    physicsEngine.setObstacles(mapObstacles);
+    mockSensors.setObstacleMeshes(obstacleMeshes);
     // No preset — sync the backend simulation's current obstacles into scene,
     // physics and planner together.
     fetchSimObstacles().then((res) => {
@@ -832,6 +856,7 @@ export function startSimulation(presetName?: string) {
 
   if (simInterval) clearInterval(simInterval);
 
+  const targets = scenario?.objects.filter(obj => obj.type === 'target');
   lastSimTick = performance.now();
   simInterval = setInterval(() => {
     if (!robotGroup || !scene || playbackActive) return;
@@ -843,20 +868,22 @@ export function startSimulation(presetName?: string) {
     simStep(dt);
 
     const state = getTwinState();
+    const vision = cameraVision(simPos, state.tiltAngle, state.lifterHeight, rrtObstacles, targets, scenario?.lineTrack);
     let sensorReadings: MockSensorData | null = null;
     if (mockSensors) {
       sensorReadings = mockSensors.generate(physicsEngine.getState(), undefined, dt);
     }
 
     if (autoMode === 'line' && sensorReadings) {
-      const cmd = lineController.update(sensorReadings, dt);
+      const cmd = lineController.update(sensorReadings, dt, vision);
       physicsEngine.command(cmd.vx, cmd.vy, cmd.omega);
       autoStatus = {
         mode: 'line',
         state: cmd.state,
-        detail: cmd.onLine ? 'tracking tape' : 'searching for tape',
+        detail: cmd.onLine ? (vision.lineVisible ? 'tape + CAM' : 'tracking tape') : vision.lineVisible ? 'CAM recovery' : 'CAM searching',
       };
       if (simPos.y > 3500) {
+        restoreManualTilt();
         autoMode = 'none';
         physicsEngine.stop();
         autoStatus = { ...autoStatus, state: 'done' };
@@ -867,7 +894,7 @@ export function startSimulation(presetName?: string) {
       autoStatus = {
         mode: 'wall',
         state: cmd.state,
-        detail: `${Math.round(cmd.sideDistance)}mm wall`,
+        detail: `IR ${cmd.sideDistance}mm · TF ${sensorReadings.tf_luna_distance}mm`,
       };
       if (simPos.y > 4450) {
         autoMode = 'none';
@@ -875,7 +902,7 @@ export function startSimulation(presetName?: string) {
         autoStatus = { ...autoStatus, state: 'done' };
       }
     } else {
-      followStep(dt);
+      if (sensorReadings) followStep(sensorReadings);
     }
 
     const nextSensors = sensorReadings
@@ -899,7 +926,13 @@ export function startSimulation(presetName?: string) {
       position: { x: simPos.x, y: simPos.y, z: 0, roll: 0, pitch: 0, yaw: simPos.heading },
       heading: simPos.heading,
       sensors: nextSensors,
-      mode: 'simulation',
+      perception: {
+        lidarDistanceMm: nextSensors.tf_luna_distance,
+        cameraVisibleObjects: vision.visibleObjects.length,
+        cameraLineVisible: vision.lineVisible,
+        cameraNearestMm: vision.nearestObstacleMm,
+      },
+      mode: state.mode === 'ai' ? 'ai' : 'simulation',
     });
 
     if (robotParts) {
@@ -924,6 +957,7 @@ export function stopSimulation() {
   simMode = 'real';
   followActive = false;
   playbackActive = false;
+  restoreManualTilt();
   autoMode = 'none';
   autoStatus = { mode: 'none', state: 'idle', detail: '' };
   physicsEngine.stop();
@@ -934,6 +968,7 @@ export function stopSimulation() {
   rrtObstacles = [];
   mockSensors = null;
   if (simInterval) { clearInterval(simInterval); simInterval = null; }
+  clearPerception();
   updateTwinState({ mode: 'idle' });
   startRealPolling();
 }
@@ -992,6 +1027,8 @@ export function setTwinCameraView(view: 'perspective' | 'top' = 'perspective') {
 
 export function setSensorLabelsVisible(visible: boolean) {
   labelsVisible = visible;
+  const state = getTwinState();
+  showPerception(!!state.perception && (visible || state.mode === 'ai'));
   sensorLabels?.forEach((label) => { label.visible = visible; });
 }
 
@@ -1035,6 +1072,8 @@ export function stopSimulationRobot() {
 export function startLineFollow(): boolean {
   if (simMode !== 'simulation') return false;
   followActive = false;
+  manualTilt ??= getTwinState().tiltAngle;
+  updateTwinState({ tiltAngle: 125 });
   autoMode = 'line';
   lineController.reset();
   physicsEngine.stop();
@@ -1045,6 +1084,7 @@ export function startLineFollow(): boolean {
 export function startWallFollow(side: 'left' | 'right' = 'left'): boolean {
   if (simMode !== 'simulation') return false;
   followActive = false;
+  restoreManualTilt();
   autoMode = 'wall';
   wallController.side = side;
   wallController.reset();
@@ -1054,6 +1094,7 @@ export function startWallFollow(side: 'left' | 'right' = 'left'): boolean {
 }
 
 export function stopAutoMode() {
+  restoreManualTilt();
   autoMode = 'none';
   autoStatus = { mode: 'none', state: 'idle', detail: '' };
   physicsEngine.stop();
@@ -1106,7 +1147,7 @@ export function stopPathFollowing() {
   clearRRTVisualization();
 }
 
-function followStep(_dt: number) {
+function followStep(sensors: MockSensorData) {
   if (!followActive) return;
   if (followIndex >= followWaypoints.length) {
     followActive = false;
@@ -1171,8 +1212,25 @@ function followStep(_dt: number) {
   const idealVx = (dx * cosH - dy * sinH) / dist;
   const idealVy = (dx * sinH + dy * cosH) / dist;
   const speed = Math.min(MAX_SPEED * 0.8, Math.max(100, dist * 0.3));
-  const cmdVx = idealVx * speed;
-  const cmdVy = idealVy * speed;
+  let cmdVx = idealVx * speed;
+  let cmdVy = idealVy * speed;
+  const front = sensors.tf_luna_distance;
+  const nearNose = idealVy > 0.5 && front < 390;
+  const left = Math.min(sensors.laser_left_front, sensors.laser_left_back,
+    sensors.laser_back_left, sensors.ultra_front_left);
+  const right = Math.min(sensors.laser_right_front, sensors.laser_right_back,
+    sensors.laser_back_right, sensors.ultra_front_right);
+  if (nearNose) {
+    const urgency = Math.min(1, (390 - front) / 300);
+    const slowdown = 1 - 0.60 * urgency;
+    cmdVx *= slowdown;
+    cmdVy *= slowdown;
+    // Slow on a clear path, deflect only when the planned sweep is blocked.
+    if (Math.max(left, right) > 150 && segmentCollides(simPos.x, simPos.y, target.x, target.y, rrtObstacles)) {
+      const side = right >= left ? 1 : -1;
+      cmdVx = cmdVx * (1 - urgency) + side * speed * urgency;
+    }
+  }
 
   // Arduino Mega emulation: VFF + perimeter safety.
   const result = processArduinoMega(
@@ -1185,7 +1243,9 @@ function followStep(_dt: number) {
   if (result.braking) {
     const wDx = dx / dist;
     const wDy = dy / dist;
-    for (const angle of [0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
+    const turn = nearNose && right >= left ? -1 : 1;
+    for (const offset of [0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
+      const angle = turn * offset;
       const rotX = wDx * Math.cos(angle) - wDy * Math.sin(angle);
       const rotY = wDx * Math.sin(angle) + wDy * Math.cos(angle);
       const testX = simPos.x + rotX * 100;
@@ -1377,6 +1437,7 @@ export function startPlayback(
   onComplete?: () => void
 ) {
   if (!playback) return;
+  clearPerception();
   playbackActive = true;
   playback.play(onFrame as any, () => {
     playbackActive = false;
@@ -1390,6 +1451,7 @@ export function pausePlayback() {
 
 export function resumePlayback() {
   if (!playback) return;
+  clearPerception();
   playbackActive = true;
   playback.resume();
 }

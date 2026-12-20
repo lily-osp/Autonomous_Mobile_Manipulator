@@ -12,6 +12,12 @@ export interface TwinState {
   tiltAngle: number;
   lifterHeight: number;
   connected: boolean;
+  perception?: {
+    lidarDistanceMm: number;
+    cameraVisibleObjects: number;
+    cameraLineVisible: boolean;
+    cameraNearestMm: number | null;
+  };
   mode: 'replay' | 'ifttt' | 'ai' | 'idle' | 'simulation';
 }
 

@@ -1,6 +1,6 @@
 // Robot 3D model — hexagonal chassis, 3 omni wheels with rollers, 6 IR sensors,
 // 2 ultrasonic modules, 3 line sensors, twin lifter rails + carriage, tilting
-// gripper arm with camera and TF-Luna.
+// gripper arm with camera, fixed nose-mounted TF-Luna.
 //
 // Coordinate system (Z-up, matches ROS2):
 //   +Y = FRONT   +X = RIGHT   +Z = UP
@@ -8,7 +8,7 @@
 //   Body occupies z = 0 → 0.12  (12cm tall)
 
 import * as THREE from 'three';
-import { SENSOR_MOUNTS } from './sensor-layout';
+import { SENSOR_MOUNTS, CAMERA_MOUNT, GRIPPER_PIVOT, pivotHeight } from './sensor-layout';
 import type { RobotModelParts } from '../types/twin';
 
 const DEG = Math.PI / 180;
@@ -277,12 +277,30 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     lineSensors.push(s);
   });
 
+  // The optical face and simulated ray share the fixed chassis mount.
+  const mount = SENSOR_MOUNTS.tf_luna;
+  const nose = new THREE.Group();
+  nose.name = 'tf_luna';
+  nose.position.set(mount.x, mount.y, mount.z);
+  nose.rotation.z = -mount.bearingDeg * DEG;
+  const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.090, 0.010), steel);
+  bracket.position.set(0, -0.050, -0.018);
+  const tfHousing = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.023, 0.026), darkMetal);
+  tfHousing.position.y = -0.012;
+  const tfLens = new THREE.Mesh(new THREE.CircleGeometry(0.008, 24), usLensMat);
+  tfLens.name = 'tf_luna_lens';
+  tfLens.rotation.x = -Math.PI / 2;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.009, 0.001, 8, 24), cyanGlow);
+  rim.rotation.x = tfLens.rotation.x;
+  nose.add(bracket, tfHousing, tfLens, rim);
+  group.add(nose);
+
   // ── 7. LIFTER MASTS — twin rails with base feet + top beam ──────────────
   const MAST_H = 0.34;
   const MAST_BOT = 0.10;
   const MAST_TOP = MAST_BOT + MAST_H;
   const MAST_CY = MAST_BOT + MAST_H / 2;
-  const MAST_Y = 0.155;
+  const MAST_Y = GRIPPER_PIVOT.y - 0.030;
   const MAST_X = 0.050;
 
   [-MAST_X, MAST_X].forEach((mx) => {
@@ -318,7 +336,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
     new THREE.BoxGeometry(MAST_X * 2 + 0.034, 0.024, 0.042),
     darkMetal
   );
-  carriage.position.set(0, MAST_Y, 0.27);
+  carriage.position.set(0, MAST_Y, pivotHeight(50));
   carriage.castShadow = true;
   for (const side of [-1, 1]) {
     const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.028, 0.032), orange);
@@ -332,7 +350,7 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
 
   // ── 9. GRIPPER ASSEMBLY — pivots at carriage height ─────────────────────
   const gripperAssembly = new THREE.Group();
-  gripperAssembly.position.set(0, MAST_Y + 0.030, 0.27);
+  gripperAssembly.position.set(GRIPPER_PIVOT.x, GRIPPER_PIVOT.y, pivotHeight(50));
 
   // Tilt servo housing with side caps + axle
   const servoMesh = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.024, 0.032), darkMetal);
@@ -384,23 +402,17 @@ export function createRobotModel(): { group: THREE.Group; parts: RobotModelParts
   rightFinger.add(rightPad);
   gripperAssembly.add(rightFinger);
 
-  // Camera module — dark housing with blue lens facing outward
-  const camMesh = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.014, 0.020), darkMetal);
-  camMesh.position.set(-0.020, 0.020, 0.002);
-  const camLens = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0055, 0.006, 12), cyanGlow);
-  camLens.rotation.x = Math.PI / 2;
-  camLens.position.set(0, 0.009, 0);
-  camMesh.add(camLens);
-  gripperAssembly.add(camMesh);
-
-  // TF-Luna ToF sensor — cyan housing with dark lens
-  const tfMesh = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.013, 0.015), mkMat(0x38bdf8, 0x1d4ed8, 0.5, 0.3, 0.4));
-  tfMesh.position.set(0.020, 0.020, 0.002);
-  const tfLens = new THREE.Mesh(new THREE.CircleGeometry(0.004, 12), usLensMat);
-  tfLens.rotation.y = Math.PI / 2;
-  tfLens.position.set(0.008, 0, 0);
-  tfMesh.add(tfLens);
-  gripperAssembly.add(tfMesh);
+  const camera = new THREE.Group();
+  camera.position.set(CAMERA_MOUNT.x, CAMERA_MOUNT.y, CAMERA_MOUNT.z);
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.016, 0.014), darkMetal);
+  housing.position.z = -0.011;
+  const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.004, 24), steel);
+  bezel.rotation.x = Math.PI / 2;
+  bezel.position.z = -0.002;
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.0055, 24), cyanGlow);
+  lens.position.z = 0.0002;
+  camera.add(housing, bezel, lens);
+  gripperAssembly.add(camera);
 
   group.add(gripperAssembly);
 
@@ -458,8 +470,7 @@ export function updateTiltServo(angle: number, parts: RobotModelParts) {
 }
 
 export function updateLifter(height: number, parts: RobotModelParts) {
-  const h = Math.max(0, Math.min(100, height));
-  const z = 0.19 + (h / 100) * 0.16; // range z=0.19 (bottom) → z=0.35 (top)
+  const z = pivotHeight(height);
   parts.carriage.position.z = z;
   parts.gripperAssembly.position.z = z;
 }

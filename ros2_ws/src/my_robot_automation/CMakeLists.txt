@@ -64,7 +64,25 @@ install(PROGRAMS
   scripts/gpio_controller.py
   scripts/ros2_interface.py
   scripts/path_planning.py
+  scripts/ai_decision.py
+  scripts/automation_api.py
+  scripts/automation_engine.py
+  scripts/camera_service.py
+  scripts/fsm.py
+  scripts/line_follower.py
+  scripts/perception.py
+  scripts/pick_place.py
+  scripts/simulation_engine.py
+  scripts/task_sequencer.py
+  scripts/wall_follower.py
+  scripts/waypoint_library.py
+  scripts/waypoint_memory.py
   DESTINATION lib/${PROJECT_NAME}
+)
+
+install(DIRECTORY scripts/ml
+  DESTINATION lib/${PROJECT_NAME}
+  FILES_MATCHING PATTERN "*.py"
 )
 
 # Install launch files

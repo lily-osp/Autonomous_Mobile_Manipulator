@@ -33,3 +33,12 @@ export function worldDirFromBearing(bearingDeg: number, heading: number) {
 }
 
 export type SensorName = keyof typeof SENSOR_MOUNTS;
+
+export const GRIPPER_PIVOT = Object.freeze({ x: 0, y: 0.185, baseZ: 0.19, travel: 0.16 });
+export function pivotHeight(lifterPct: number) {
+  return GRIPPER_PIVOT.baseZ + Math.max(0, Math.min(100, lifterPct)) / 100 * GRIPPER_PIVOT.travel;
+}
+// Optical centre relative to the pivot before Rx(-tilt).
+export const CAMERA_MOUNT = Object.freeze({
+  x: -0.020, y: 0.020, z: 0.002, fovDeg: 60, verticalFovDeg: 46, maxRangeMm: 3000, kind: 'camera',
+});

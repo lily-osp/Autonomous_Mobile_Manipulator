@@ -10,6 +10,7 @@ import time
 import threading
 import argparse
 import logging
+from typing import Optional
 from config import DEFAULT_SIMULATION_MODE
 from app import FlaskApp
 from mega_interface import MegaInterface
@@ -614,6 +615,12 @@ class AutonomousMobileManipulator:
         self.wall_follower.disengage()
         self.mega_interface.send_command_to_mega('s')
         return {'success': True, 'fsm_state': self.fsm.state.name, 'safe': True}
+
+    def get_perception_state(self, tilt_deg: float = 90, lifter_pct: float = 50) -> Optional[dict]:
+        """LiDAR and camera perception; None outside simulation (no hardware driver)."""
+        if not getattr(self, 'simulation_mode', False):
+            return None
+        return get_engine().get_perception(tilt_deg, lifter_pct)
 
     def get_mode_status(self) -> dict:
         """Combined mode / behavior status for the frontend."""

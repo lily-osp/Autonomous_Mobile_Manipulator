@@ -50,13 +50,21 @@ export class LineFollowerController {
     return 0;
   }
 
-  update(sensors: LineSensorReadings, dt: number): LineFollowerCommand {
+  update(sensors: LineSensorReadings, dt: number,
+    camera?: { lineVisible: boolean; lineBearingDeg: number; lineError: number }): LineFollowerCommand {
     const step = Math.max(0.001, Math.min(dt, 0.2));
     const left = sensors.line_left > 512;
     const center = sensors.line_center > 512;
     const right = sensors.line_right > 512;
     const onLine = left || center || right;
     if (!onLine) {
+      if (camera?.lineVisible) {
+        this.lostFrames = 0;
+        const error = camera.lineError;
+        if (error) this.lastErrorSign = Math.sign(error);
+        return { vx: 160 * error, vy: 100, omega: Math.max(-45, Math.min(45, 1.4 * camera.lineBearingDeg)),
+          error, onLine: false, state: 'search' };
+      }
       this.lostFrames++;
       // Search toward the last side the line was seen on.
       const turn = this.lastErrorSign < 0 ? -55 : 55;

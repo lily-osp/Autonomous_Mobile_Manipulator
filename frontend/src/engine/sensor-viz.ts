@@ -49,8 +49,9 @@ export function createTfLunaRay(): TfLunaRay {
   return {group:b.group,line:b.arc,hitPoint:b.hitPoint};
 }
 export function updateTfLunaRay(tf: TfLunaRay,distMm: number) {
-  const distance=Number.isFinite(distMm)?Math.max(0,Math.min(1500,distMm)):1500;
-  setDistance({group:tf.group,arc:tf.line,hitPoint:tf.hitPoint,distance},distance,0,0xff00ff);
+  const { maxRangeMm, bearingDeg } = SENSOR_MOUNTS.tf_luna;
+  const distance = Number.isFinite(distMm) ? Math.max(0, Math.min(maxRangeMm, distMm)) : maxRangeMm;
+  setDistance({group:tf.group,arc:tf.line,hitPoint:tf.hitPoint,distance},distance,bearingDeg,0xff00ff);
 }
 export function addLaserArcsToScene(arcs: Map<string,SensorArcMesh>,parent: THREE.Object3D) {
   arcs.forEach(arc=>parent.add(arc.group));

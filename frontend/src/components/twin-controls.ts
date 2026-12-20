@@ -1,6 +1,6 @@
 // Control panel — joint sliders, gripper toggle, mode selector, emergency stop
 
-import { getTwinState, updateTwinState } from '../state/twin-state';
+import { getTwinState, updateTwinState, onTwinStateChange } from '../state/twin-state';
 import { emergencyStop, sendMovementCommand, fetchPaths, createPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
 import { EXAMPLE_PATHS, type ExamplePath } from '../engine/scenario';
 import { loadWaypointPath, loadLocalWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, startLocalPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult, startLineFollow, startWallFollow, stopAutoMode, getAutoModeStatus } from './digital-twin';
@@ -30,6 +30,8 @@ function exampleFromValue(value: string): ExamplePath | null {
   const idx = parseInt(value.slice(6), 10);
   return Number.isInteger(idx) && idx >= 0 && idx < EXAMPLE_PATHS.length ? EXAMPLE_PATHS[idx] : null;
 }
+
+let unsubscribeTilt: (() => void) | undefined;
 
 export function initTwinControls(parent: HTMLElement) {
 
@@ -161,6 +163,12 @@ export function initTwinControls(parent: HTMLElement) {
   // Tilt slider — update model live, send angle once on release
   const tiltSlider = containerEl.querySelector('#tilt-slider') as HTMLInputElement;
   const tiltValue = containerEl.querySelector('#tilt-value') as HTMLElement;
+  unsubscribeTilt?.();
+  unsubscribeTilt = onTwinStateChange(({ tiltAngle }) => {
+    if (tiltSlider.valueAsNumber === tiltAngle) return;
+    tiltSlider.value = String(tiltAngle);
+    tiltValue.textContent = tiltAngle + '°';
+  });
   tiltSlider.addEventListener('input', () => {
     const val = parseInt(tiltSlider.value, 10);
     tiltValue.textContent = val + '°';
@@ -782,6 +790,8 @@ export function initTwinControls(parent: HTMLElement) {
 }
 
 export function destroyTwinControls() {
+  unsubscribeTilt?.();
+  unsubscribeTilt = undefined;
   if (recFrameInterval) {
     clearInterval(recFrameInterval);
     recFrameInterval = null;

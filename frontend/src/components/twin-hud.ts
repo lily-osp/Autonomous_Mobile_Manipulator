@@ -24,6 +24,12 @@ export function initTwinHud(parent: HTMLElement) {
       <span class="hud-label">MODE</span>
       <span class="hud-value" id="hud-mode">IDLE</span>
     </div>
+    <div id="hud-lidar" style="display:none">
+      <span class="hud-label">LIDAR</span><span class="hud-value"></span>
+    </div>
+    <div id="hud-camera" style="display:none">
+      <span class="hud-label">CAM</span><span class="hud-value"></span>
+    </div>
     <div class="hud-status">
       <span class="status-dot disconnected" id="hud-conn"></span>
       <span class="hud-value" id="hud-status-text">Disconnected</span>
@@ -31,6 +37,7 @@ export function initTwinHud(parent: HTMLElement) {
   `;
   parent.appendChild(containerEl);
 
+  updateHud(getTwinState());
   unsubscribe = onTwinStateChange(updateHud);
 }
 
@@ -53,6 +60,16 @@ function updateHud(state: TwinState) {
   const conn = document.getElementById('hud-conn');
   const statusText = document.getElementById('hud-status-text');
 
+  const p = state.perception;
+  const lidar = document.getElementById('hud-lidar');
+  const camera = document.getElementById('hud-camera');
+  if (lidar && camera) {
+    lidar.style.display = camera.style.display = p ? '' : 'none';
+    if (p) {
+      lidar.lastElementChild!.textContent = (p.lidarDistanceMm / 1000).toFixed(2) + 'm';
+      camera.lastElementChild!.textContent = `${p.cameraLineVisible ? 'LINE · ' : ''}${p.cameraVisibleObjects} OBJ`;
+    }
+  }
   if (px) px.textContent = (state.position.x * 0.001).toFixed(2) + 'm';
   if (py) py.textContent = (state.position.y * 0.001).toFixed(2) + 'm';
   if (hdg) hdg.textContent = Math.round(state.heading) + '°';

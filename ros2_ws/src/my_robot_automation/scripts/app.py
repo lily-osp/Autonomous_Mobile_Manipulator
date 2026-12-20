@@ -90,6 +90,10 @@ class FlaskApp:
         def get_sensors():
             return self._get_sensors()
 
+        @self.app.route('/api/robot/perception', methods=['GET'])
+        def get_perception():
+            return self._get_perception()
+
         @self.app.route('/api/robot/sensors/diagnostics')
         def get_sensor_diagnostics():
             return self._get_sensor_diagnostics()
@@ -569,6 +573,34 @@ class FlaskApp:
                 'timestamp': time.time()
             }
         })
+
+    def _get_perception(self):
+        params = {}
+        for name, default, upper in (('tilt', 90.0, 145.0), ('lifter', 50.0, 100.0)):
+            try:
+                value = float(request.args.get(name, default))
+            except ValueError:
+                value = math.nan
+            if not 0.0 <= value <= upper:
+                return jsonify({'success': False, 'error': f'{name} must be a number from 0 to {upper:g}'}), 400
+            params[name] = value
+
+        unavailable = 'lidar/camera perception requires simulation mode (no hardware lidar driver configured)'
+        if not self.simulation_mode:
+            return jsonify({'success': False, 'error': unavailable}), 503
+
+        provider = getattr(self.main_app, 'get_perception_state', None)
+        try:
+            if provider:
+                state = provider(params['tilt'], params['lifter'])
+            else:
+                state = get_engine().get_perception(params['tilt'], params['lifter'])
+        except Exception:
+            logger.exception('Perception error')
+            return jsonify({'success': False, 'error': 'perception failed'}), 500
+        if not isinstance(state, dict):
+            return jsonify({'success': False, 'error': unavailable}), 503
+        return jsonify({'success': True, 'simulation_mode': True, **state})
 
     def _get_sensors(self):
         """Get sensor data"""
