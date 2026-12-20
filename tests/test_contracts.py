@@ -110,6 +110,15 @@ class CrossLayerContracts(unittest.TestCase):
             tuple(float(arm_cam.group(i)) for i in (1, 2, 3)),
             sim_mod.perception.CAMERA_OFFSET,
         )
+        collision = (ROOT / "frontend/src/engine/collision.ts").read_text()
+        half = int(re.search(r"ARENA_HALF_SIZE = (\d+)", collision).group(1))
+        wall_height = int(re.search(r"ARENA_WALL_HEIGHT = (\d+)", collision).group(1))
+        wall_thickness = int(re.search(r"ARENA_WALL_THICKNESS = (\d+)", collision).group(1))
+        self.assertEqual(half, int(sim_mod.DEFAULT_BOUNDS["x_max"] * 1000))
+        self.assertAlmostEqual(wall_height / 1000, sim_mod.perception.ARENA_WALL_HEIGHT_M)
+        self.assertAlmostEqual(wall_thickness / 1000, sim_mod.perception.ARENA_WALL_THICKNESS_M)
+        walls = {w["id"]: w for w in sim_mod.perception.arena_walls(sim_mod.DEFAULT_BOUNDS)}
+        self.assertAlmostEqual(walls["arena_north"]["y"] - walls["arena_north"]["h"] / 2, half / 1000)
 
     def test_firmware_commands_match_backend_whitelist(self):
         ino = (ROOT / "for_the_mega/omni_motor_control/omni_motor_control.ino").read_text()

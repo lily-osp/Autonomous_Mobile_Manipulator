@@ -18,6 +18,8 @@ TF_LUNA_MAX_RANGE_M = 1.5
 CAMERA_FOV_H_DEG = 60.0
 CAMERA_FOV_V_DEG = 46.0
 CAMERA_MAX_RANGE_M = 3.0
+ARENA_WALL_HEIGHT_M = 0.4
+ARENA_WALL_THICKNESS_M = 0.1
 TILT_MAX_DEG = 145.0
 DEFAULT_TILT_DEG = 90.0
 DEFAULT_LIFTER_PCT = 50.0
@@ -58,6 +60,28 @@ def _to_world(x: float, y: float, heading_deg: float, right: float, forward: flo
         x + right * math.cos(h) + forward * math.sin(h),
         y - right * math.sin(h) + forward * math.cos(h),
     )
+
+
+def arena_walls(bounds) -> List[Dict]:
+    """Four boundary wall boxes whose inner faces sit on the arena bounds."""
+    if not isinstance(bounds, dict):
+        return []
+    values = []
+    for key, default in (('x_min', -5.0), ('x_max', 5.0), ('y_min', -5.0), ('y_max', 5.0)):
+        value = _number(bounds.get(key), default)
+        values.append(value)
+    x_min, x_max, y_min, y_max = values
+    if x_max <= x_min or y_max <= y_min:
+        return []
+    t, h = ARENA_WALL_THICKNESS_M, ARENA_WALL_HEIGHT_M
+    cx, cy = (x_min + x_max) / 2, (y_min + y_max) / 2
+    span_x, span_y = (x_max - x_min) + 2 * t, (y_max - y_min) + 2 * t
+    return [
+        {'id': 'arena_north', 'x': cx, 'y': y_max + t / 2, 'w': span_x, 'h': t, 'height': h},
+        {'id': 'arena_south', 'x': cx, 'y': y_min - t / 2, 'w': span_x, 'h': t, 'height': h},
+        {'id': 'arena_east', 'x': x_max + t / 2, 'y': cy, 'w': t, 'h': span_y, 'height': h},
+        {'id': 'arena_west', 'x': x_min - t / 2, 'y': cy, 'w': t, 'h': span_y, 'height': h},
+    ]
 
 
 def _boxes(obstacles, origin: Point, max_range: float) -> List[Box]:

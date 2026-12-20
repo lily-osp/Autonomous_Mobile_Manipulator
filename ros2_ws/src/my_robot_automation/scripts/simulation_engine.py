@@ -259,6 +259,10 @@ class SimulationEngine:
                 return True
         return False
 
+    def _sensor_obstacles(self) -> List[Dict]:
+        """User obstacles plus the four arena boundary walls."""
+        return self.obstacles + perception.arena_walls(self.bounds)
+
     def _range_mm(self, mount: Dict, max_mm: int) -> float:
         ox, oy = self._local_to_world(mount['x'], mount['y'])
         bearing = math.radians(self.heading + mount['angle'])
@@ -267,7 +271,7 @@ class SimulationEngine:
     def _raycast(self, ox: float, oy: float, dx: float, dy: float, max_m: float) -> float:
         """Distance in metres to the nearest obstacle box (slab test), capped at max_m."""
         nearest = max_m
-        for o in self.obstacles:
+        for o in self._sensor_obstacles():
             enter, leave = 0.0, nearest
             for origin, direction, center, size in (
                 (ox, dx, o['x'], o.get('w', 0.3)),
@@ -299,7 +303,7 @@ class SimulationEngine:
         """Noiseless TF-Luna distance in metres along the arm-mounted beam."""
         with self._lock:
             return perception.tf_luna_range(
-                self.x, self.y, self.heading, self.obstacles,
+                self.x, self.y, self.heading, self._sensor_obstacles(),
                 max_range_m=TF_LUNA_MAX_MM / 1000.0,
                 tilt_deg=tilt_deg, lifter_pct=lifter_pct)
 
@@ -308,7 +312,8 @@ class SimulationEngine:
         with self._lock:
             distance = self.get_lidar_reading(tilt_deg, lifter_pct)
             camera = perception.camera_vision(
-                self.x, self.y, self.heading, self.obstacles, tilt_deg=tilt_deg, lifter_pct=lifter_pct)
+                self.x, self.y, self.heading, self._sensor_obstacles(),
+                tilt_deg=tilt_deg, lifter_pct=lifter_pct)
         pose = camera['pose']
         return {
             'lidar': {
@@ -363,7 +368,7 @@ class SimulationEngine:
             sensors['imu_roll'] = round(math.cos(self._time * 0.1) * 5.0, 1)
 
             tf_range_mm = perception.tf_luna_range(
-                self.x, self.y, self.heading, self.obstacles,
+                self.x, self.y, self.heading, self._sensor_obstacles(),
                 max_range_m=TF_LUNA_MAX_MM / 1000.0,
                 tilt_deg=tilt_deg, lifter_pct=lifter_pct) * 1000.0
             sensors['tf_luna_distance'] = self._noisy_mm(tf_range_mm, 10, TF_LUNA_MAX_MM)

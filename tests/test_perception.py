@@ -65,6 +65,33 @@ class TfLunaTests(unittest.TestCase):
         self.assertEqual(perception.tf_luna_range(0, 0, 0, junk), 1.5)
 
 
+class ArenaWallTests(unittest.TestCase):
+    def test_wall_geometry_has_inner_faces_on_bounds(self):
+        bounds = {'x_min': -5.0, 'x_max': 5.0, 'y_min': -5.0, 'y_max': 5.0}
+        walls = {w['id']: w for w in perception.arena_walls(bounds)}
+        self.assertEqual(set(walls), {'arena_north', 'arena_south', 'arena_east', 'arena_west'})
+        self.assertAlmostEqual(walls['arena_north']['y'] - walls['arena_north']['h'] / 2, 5.0)
+        self.assertAlmostEqual(walls['arena_south']['y'] + walls['arena_south']['h'] / 2, -5.0)
+        self.assertAlmostEqual(walls['arena_east']['x'] - walls['arena_east']['w'] / 2, 5.0)
+        self.assertAlmostEqual(walls['arena_west']['x'] + walls['arena_west']['w'] / 2, -5.0)
+        self.assertEqual(walls['arena_north']['height'], perception.ARENA_WALL_HEIGHT_M)
+        self.assertEqual(perception.arena_walls(None), [])
+
+    def test_engine_sensors_lidar_and_camera_register_walls(self):
+        engine = SimulationEngine()
+        engine.reset([])
+        engine.set_position(-4.65, 0, 0)
+        with mock.patch("simulation_engine.random.gauss", return_value=0.0):
+            sensors = engine.get_sensors()
+        self.assertAlmostEqual(sensors["laser_left_front"], 160, delta=1)
+        engine.set_position(0, 4.7, 0)
+        self.assertAlmostEqual(engine.get_lidar_reading(), 0.113, places=3)
+        engine.set_position(0, 4.6, 0)
+        perception_state = engine.get_perception()
+        self.assertGreaterEqual(perception_state["camera"]["visible_count"], 1)
+        self.assertAlmostEqual(perception_state["camera"]["nearest_obstacle_m"], 0.213, delta=0.05)
+
+
 class CameraPoseTests(unittest.TestCase):
     def assert_vector(self, actual, expected):
         for key, value in zip("xyz", expected):

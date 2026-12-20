@@ -2,8 +2,9 @@
 
 import * as THREE from 'three';
 import type { Obstacle } from '../types/twin';
+import { ARENA_WALLS } from './collision';
 
-export function createEnvironment(scene: THREE.Scene) {
+export function createEnvironment(scene: THREE.Scene): THREE.Mesh[] {
   // Scale reference — 1m cubes at origin corners
   const scaleMat = new THREE.MeshStandardMaterial({ color: 0x2b4f80, emissive: 0x102447, emissiveIntensity: 0.35, roughness: 0.45, metalness: 0.4 });
 
@@ -17,34 +18,31 @@ export function createEnvironment(scene: THREE.Scene) {
     scene.add(marker);
   }
 
-  // Boundary walls (transparent)
+  // Arena boundary walls — boxes from the shared collision geometry so they
+  // render flush with the 10x10m arena edge and are raycast-visible to sensors.
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0x3b6ea8,
     emissive: 0x102447,
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.45,
     transparent: true,
-    opacity: 0.1,
-    side: THREE.DoubleSide,
-    depthWrite: false,
+    opacity: 0.28,
+    roughness: 0.45,
+    metalness: 0.25,
   });
-
-  const wallSize = 5;
-  const wallHeight = 0.3;
-
-  const walls = [
-    { x: 0, y: wallSize, rz: 0 },
-    { x: 0, y: -wallSize, rz: 0 },
-    { x: wallSize, y: 0, rz: Math.PI / 2 },
-    { x: -wallSize, y: 0, rz: Math.PI / 2 },
-  ];
-
-  walls.forEach((w) => {
-    const geo = new THREE.PlaneGeometry(wallSize * 2, wallHeight);
+  const edgeMat = new THREE.LineBasicMaterial({ color: 0x6fb6ff, transparent: true, opacity: 0.55 });
+  const walls: THREE.Mesh[] = [];
+  for (const spec of ARENA_WALLS) {
+    const w = spec.width * 0.001, d = spec.depth * 0.001, h = spec.height * 0.001;
+    const geo = new THREE.BoxGeometry(w, d, h);
     const wall = new THREE.Mesh(geo, wallMat);
-    wall.position.set(w.x, w.y, wallHeight / 2);
-    wall.rotation.set(Math.PI / 2, 0, w.rz);
+    wall.position.set(spec.x * 0.001, spec.y * 0.001, h / 2);
+    wall.receiveShadow = true;
+    wall.userData.isArenaWall = true;
+    wall.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat));
     scene.add(wall);
-  });
+    walls.push(wall);
+  }
+  return walls;
 }
 
 export function createObstacleMesh(obstacle: Obstacle): THREE.Mesh {

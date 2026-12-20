@@ -165,3 +165,42 @@ test('wall following uses side IR and the nearest valid TF-Luna or ultrasonic re
   assert.equal(follower.update({ ...sensors, tf_luna_distance: 0 }, .033).frontDistance, 800);
   assert.equal(follower.update({ ...sensors, tf_luna_distance: 950, ultra_front_right: 230 }, .033).frontDistance, 230);
 });
+
+
+test('arena boundary walls render flush with bounds and register on sensors and camera', () => {
+  const { ARENA_WALLS, ARENA_HALF_SIZE, ARENA_WALL_HEIGHT } = engine('collision.ts');
+  const scene = new THREE.Scene();
+  const walls = engine('environment.ts').createEnvironment(scene);
+  assert.equal(walls.length, 4);
+  const half = ARENA_HALF_SIZE * 0.001, height = ARENA_WALL_HEIGHT * 0.001;
+  const bounds = walls.map((mesh) => {
+    mesh.updateWorldMatrix(true, true);
+    return new THREE.Box3().setFromObject(mesh);
+  });
+  const north = bounds.find((b) => Math.abs(b.min.y - half) < 1e-6);
+  const south = bounds.find((b) => Math.abs(b.max.y + half) < 1e-6);
+  const east = bounds.find((b) => Math.abs(b.min.x - half) < 1e-6);
+  const west = bounds.find((b) => Math.abs(b.max.x + half) < 1e-6);
+  for (const b of [north, south, east, west]) {
+    assert.ok(b);
+    close(b.min.z, 0); close(b.max.z, height);
+  }
+  const { MockSensorGenerator, setNoiseConfig, resetNoiseConfig } = engine('mock-sensors.ts');
+  setNoiseConfig({ laserSigma: 0, ultraSigma: 0, lineFlipProb: 0, dropoutProb: 0, headingDriftDegPerSec: 0, ultraCrosstalkInfluence: 0 });
+  try {
+    const mock = new MockSensorGenerator();
+    mock.setObstacleMeshes(walls);
+    // Left IR housing at x=-4840mm, west inner face at -5000mm.
+    const westRead = mock.generate({ x: -4650, y: 0, heading: 0, vx: 0, vy: 0, omega: 0 },
+      undefined, .033, { tiltAngle: 90, lifterHeight: 50 });
+    assert.equal(westRead.laser_left_front, 160);
+    // Arm TF-Luna origin y=4887mm, north inner face at 5000mm.
+    const northRead = mock.generate({ x: 0, y: 4700, heading: 0, vx: 0, vy: 0, omega: 0 },
+      undefined, .033, { tiltAngle: 90, lifterHeight: 50 });
+    assert.equal(northRead.tf_luna_distance, 113);
+    const vision = cameraVision({ x: 0, y: 4600, heading: 0 }, 90, 50, [...ARENA_WALLS], [], []);
+    assert.ok(vision.visibleObjects.some((o) => o.id === 'arena_north'));
+  } finally {
+    resetNoiseConfig();
+  }
+});

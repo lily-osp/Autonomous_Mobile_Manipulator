@@ -5,7 +5,7 @@ import { createScene, type TwinScene } from '../engine/scene';
 import { createRobotModel, updateGripper, updateTiltServo, updateLifter, updateLineSensors, updateWheelRotation } from '../engine/robot-model';
 import { createEnvironment } from '../engine/environment';
 import { cameraVision } from '../engine/camera-vision';
-import { segmentCollides } from '../engine/collision';
+import { segmentCollides, ARENA_WALLS } from '../engine/collision';
 import { createLaserArcs, createUltrasonicCones, createTfLunaRay, updateSensorArcs, updateTfLunaRay, addLaserArcsToScene, addUltrasonicConesToScene, type SensorArcMesh } from '../engine/sensor-viz';
 import { createPathLine, createReplayMarker } from '../engine/waypoint-viz';
 import { createCameraFrustum, createSensorLabel, updateSensorLabel, disposeSensorLabel } from '../engine/sensor-labels';
@@ -73,6 +73,7 @@ let lastSimTick = 0;
 let baseObstacles: Obstacle[] = [];
 let mapObstacles: Obstacle[] = [];
 let obstacleMeshes: THREE.Mesh[] = [];
+let arenaWallMeshes: THREE.Mesh[] = [];
 let followCamera = true;
 let labelsVisible = false;
 const lastFollowTarget = { x: 0, y: 0 };
@@ -100,7 +101,7 @@ export function initDigitalTwin(container: HTMLElement) {
   robotParts = model.parts;
   scene.scene.add(robotGroup);
 
-  createEnvironment(scene.scene);
+  arenaWallMeshes = createEnvironment(scene.scene);
 
   occGrid = createOccupancyGridRenderer(scene.scene);
   occGrid.setVisible(false);
@@ -312,6 +313,7 @@ export function destroyDigitalTwin() {
   clearRRTVisualization();
   clearLineTrack();
   clearObstacleMeshes();
+  arenaWallMeshes = [];
   restoreManualTilt();
   autoMode = 'none';
   autoStatus = { mode: 'none', state: 'idle', detail: '' };
@@ -699,7 +701,7 @@ function rebuildSceneObstacles() {
 
   rrtObstacles = all;
   physicsEngine.setObstacles(all);
-  mockSensors?.setObstacleMeshes(obstacleMeshes);
+  mockSensors?.setObstacleMeshes([...obstacleMeshes, ...arenaWallMeshes]);
 
   if (all.length > 0) {
     syncSimObstacles(all.map((obs) => ({
@@ -823,7 +825,7 @@ export function startSimulation(presetName?: string) {
     // Add any map obstacles too.
     mapObstacles.forEach((obs) => addObstacleMesh(obs, 'isTwinObstacle', true));
     physicsEngine.setObstacles(rrtObstacles);
-    mockSensors.setObstacleMeshes(obstacleMeshes);
+    mockSensors.setObstacleMeshes([...obstacleMeshes, ...arenaWallMeshes]);
     const rs = scenario.robotStart;
     start = { x: rs.x, y: rs.y, heading: rs.heading };
     syncSimObstacles(rrtObstacles.map((o) => ({
@@ -833,7 +835,7 @@ export function startSimulation(presetName?: string) {
     baseObstacles = [];
     mapObstacles.forEach(obs => addObstacleMesh(obs));
     physicsEngine.setObstacles(mapObstacles);
-    mockSensors.setObstacleMeshes(obstacleMeshes);
+    mockSensors.setObstacleMeshes([...obstacleMeshes, ...arenaWallMeshes]);
     // No preset — sync the backend simulation's current obstacles into scene,
     // physics and planner together.
     fetchSimObstacles().then((res) => {
@@ -874,7 +876,8 @@ export function startSimulation(presetName?: string) {
     simStep(dt);
 
     const state = getTwinState();
-    const vision = cameraVision(simPos, state.tiltAngle, state.lifterHeight, rrtObstacles, targets, scenario?.lineTrack);
+    const visionObstacles = [...rrtObstacles, ...ARENA_WALLS];
+    const vision = cameraVision(simPos, state.tiltAngle, state.lifterHeight, visionObstacles, targets, scenario?.lineTrack);
     let sensorReadings: MockSensorData | null = null;
     if (mockSensors) {
       sensorReadings = mockSensors.generate(
@@ -1023,7 +1026,7 @@ export function setTwinCameraView(view: 'perspective' | 'top' = 'perspective') {
   lastFollowTarget.y = ry;
   if (view === 'top') {
     camera.up.set(0, 1, 0);
-    camera.position.set(rx, ry + 0.001, 11.5);
+    camera.position.set(rx, ry + 0.001, 15.5);
     controls.target.set(rx, ry, 0);
   } else {
     camera.up.set(0, 0, 1);

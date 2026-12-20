@@ -1,6 +1,20 @@
 import type { Obstacle } from '../types/twin';
 export const DEFAULT_ROBOT_RADIUS = 230;
 export const ARENA_HALF_SIZE = 5000;
+export const ARENA_WALL_HEIGHT = 400;
+export const ARENA_WALL_THICKNESS = 100;
+export const ARENA_WALL_COLOR = 0x3b6ea8;
+const WALL_SPAN = ARENA_HALF_SIZE * 2 + ARENA_WALL_THICKNESS * 2;
+export const ARENA_WALLS: readonly Obstacle[] = Object.freeze([
+  { id: 'arena_north', x: 0, y: ARENA_HALF_SIZE + ARENA_WALL_THICKNESS / 2,
+    width: WALL_SPAN, depth: ARENA_WALL_THICKNESS, height: ARENA_WALL_HEIGHT, type: 'box', color: ARENA_WALL_COLOR },
+  { id: 'arena_south', x: 0, y: -(ARENA_HALF_SIZE + ARENA_WALL_THICKNESS / 2),
+    width: WALL_SPAN, depth: ARENA_WALL_THICKNESS, height: ARENA_WALL_HEIGHT, type: 'box', color: ARENA_WALL_COLOR },
+  { id: 'arena_east', x: ARENA_HALF_SIZE + ARENA_WALL_THICKNESS / 2, y: 0,
+    width: ARENA_WALL_THICKNESS, depth: WALL_SPAN, height: ARENA_WALL_HEIGHT, type: 'box', color: ARENA_WALL_COLOR },
+  { id: 'arena_west', x: -(ARENA_HALF_SIZE + ARENA_WALL_THICKNESS / 2), y: 0,
+    width: ARENA_WALL_THICKNESS, depth: WALL_SPAN, height: ARENA_WALL_HEIGHT, type: 'box', color: ARENA_WALL_COLOR },
+]);
 export function distanceToObstacle(x: number, y: number, o: Obstacle): number {
   if (o.type === 'cylinder') return Math.hypot(x - o.x, y - o.y) - o.width / 2;
   return Math.hypot(Math.max(Math.abs(x - o.x) - o.width / 2, 0),
