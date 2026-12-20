@@ -20,6 +20,8 @@ import { WorldState } from '../state/world-state';
 import { createOccupancyGridRenderer, type OccupancyGridRenderer } from '../engine/occupancy-grid';
 import { MockSensorGenerator, type MockSensorData } from '../engine/mock-sensors';
 import { SENSOR_MOUNTS, type SensorName } from '../engine/sensor-layout';
+import { LineFollowerController } from '../engine/line-follower';
+import { TwinWallFollower } from '../engine/wall-follower';
 
 let scene: TwinScene | null = null;
 let robotGroup: THREE.Group | null = null;
@@ -56,6 +58,13 @@ let mapObstacles: Obstacle[] = [];
 let obstacleMeshes: THREE.Mesh[] = [];
 let followCamera = true;
 const lastFollowTarget = { x: 0, y: 0 };
+let lineGroup: THREE.Group | null = null;
+let lineMeshes: THREE.Mesh[] = [];
+let autoMode: 'none' | 'line' | 'wall' = 'none';
+let autoStatus: { mode: 'none' | 'line' | 'wall'; state: string; detail: string } = { mode: 'none', state: 'idle', detail: '' };
+const lineController = new LineFollowerController();
+const wallController = new TwinWallFollower({ side: 'left', targetDistance: 360 });
+
 
 // ── RRT* state ──
 let rrtObstacles: Obstacle[] = [];
@@ -277,7 +286,10 @@ export function destroyDigitalTwin() {
   }
 
   clearRRTVisualization();
+  clearLineTrack();
   clearObstacleMeshes();
+  autoMode = 'none';
+  autoStatus = { mode: 'none', state: 'idle', detail: '' };
   baseObstacles = [];
   mapObstacles = [];
   rrtObstacles = [];
@@ -551,6 +563,52 @@ function showTargetMarker(x: number, y: number) {
 
 // --- Obstacles ---
 
+function clearLineTrack() {
+  if (lineGroup && scene) {
+    scene.scene.remove(lineGroup);
+    lineGroup.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat?.dispose();
+    });
+  }
+  lineGroup = null;
+  lineMeshes = [];
+  mockSensors?.setLineMeshes([]);
+}
+
+function renderLineTrack(points: Array<{ x: number; y: number }>, widthMm = 60) {
+  clearLineTrack();
+  if (!scene || points.length < 2) return;
+  const widthM = Math.max(0.02, widthMm * 0.001);
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x05070d,
+    emissive: 0x1c4c8a,
+    emissiveIntensity: 0.7,
+    roughness: 0.72,
+    metalness: 0.15,
+  });
+  lineGroup = new THREE.Group();
+  lineGroup.name = 'line-track';
+  for (let i = 1; i < points.length; i++) {
+    const ax = points[i - 1].x * 0.001, ay = points[i - 1].y * 0.001;
+    const bx = points[i].x * 0.001, by = points[i].y * 0.001;
+    const dx = bx - ax, dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) continue;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(widthM, len + 0.012), mat);
+    mesh.position.set((ax + bx) / 2, (ay + by) / 2, 0.0034);
+    mesh.rotation.z = Math.atan2(-dx, dy);
+    mesh.receiveShadow = true;
+    lineGroup.add(mesh);
+    lineMeshes.push(mesh);
+  }
+  scene.scene.add(lineGroup);
+  mockSensors?.setLineMeshes(lineMeshes);
+}
+
 function clearObstacleMeshes() {
   if (scene) {
     scene.scene.children.forEach((child) => {
@@ -689,6 +747,11 @@ export function startSimulation(presetName?: string) {
   followWaypoints = [];
   followIndex = 0;
   stuckFrameCount = 0;
+  autoMode = 'none';
+  autoStatus = { mode: 'none', state: 'idle', detail: '' };
+  lineController.reset();
+  wallController.reset();
+  clearLineTrack();
 
   let scenario: Scenario | null = null;
   if (presetName) {
@@ -711,6 +774,9 @@ export function startSimulation(presetName?: string) {
     physObstacles = scenarioToObstacles(scenario);
     baseObstacles = physObstacles;
     renderScenarioObjects(scenario);
+    if (scenario.lineTrack && scenario.lineTrack.length > 1) {
+      renderLineTrack(scenario.lineTrack, scenario.lineWidth ?? 60);
+    }
     rrtObstacles = [...baseObstacles, ...mapObstacles];
     // Add any map obstacles too.
     mapObstacles.forEach((obs) => addObstacleMesh(obs, 'isTwinObstacle', true));
@@ -759,12 +825,41 @@ export function startSimulation(presetName?: string) {
     lastSimTick = now;
 
     simStep(dt);
-    followStep(dt);
 
     const state = getTwinState();
     let sensorReadings: MockSensorData | null = null;
     if (mockSensors) {
       sensorReadings = mockSensors.generate(physicsEngine.getState(), undefined, dt);
+    }
+
+    if (autoMode === 'line' && sensorReadings) {
+      const cmd = lineController.update(sensorReadings, dt);
+      physicsEngine.command(cmd.vx, cmd.vy, cmd.omega);
+      autoStatus = {
+        mode: 'line',
+        state: cmd.state,
+        detail: cmd.onLine ? 'tracking tape' : 'searching for tape',
+      };
+      if (simPos.y > 3500) {
+        autoMode = 'none';
+        physicsEngine.stop();
+        autoStatus = { ...autoStatus, state: 'done' };
+      }
+    } else if (autoMode === 'wall' && sensorReadings) {
+      const cmd = wallController.update(sensorReadings, dt);
+      physicsEngine.command(cmd.vx, cmd.vy, cmd.omega);
+      autoStatus = {
+        mode: 'wall',
+        state: cmd.state,
+        detail: `${Math.round(cmd.sideDistance)}mm wall`,
+      };
+      if (simPos.y > 4450) {
+        autoMode = 'none';
+        physicsEngine.stop();
+        autoStatus = { ...autoStatus, state: 'done' };
+      }
+    } else {
+      followStep(dt);
     }
 
     const nextSensors = sensorReadings
@@ -813,8 +908,11 @@ export function stopSimulation() {
   simMode = 'real';
   followActive = false;
   playbackActive = false;
+  autoMode = 'none';
+  autoStatus = { mode: 'none', state: 'idle', detail: '' };
   physicsEngine.stop();
   physicsEngine = new PhysicsEngine();
+  clearLineTrack();
   simPos = { x: 0, y: 0, heading: 0 };
   clearRRTVisualization();
   rrtObstacles = [];
@@ -899,7 +997,7 @@ export function getSimulationMode(): 'real' | 'simulation' {
 }
 
 export function getSimulationPresets() {
-  return PRESETS.map((p) => ({ name: p.name, description: p.description }));
+  return PRESETS.map((p) => ({ name: p.name, description: p.description, autopilot: p.scenario.autopilot ?? null }));
 }
 
 export function commandSimulation(vx: number, vy: number, omega: number) {
@@ -911,6 +1009,37 @@ export function commandSimulation(vx: number, vy: number, omega: number) {
 export function stopSimulationRobot() {
   followActive = false;
   physicsEngine.stop();
+}
+
+export function startLineFollow(): boolean {
+  if (simMode !== 'simulation') return false;
+  followActive = false;
+  autoMode = 'line';
+  lineController.reset();
+  physicsEngine.stop();
+  autoStatus = { mode: 'line', state: 'tracking', detail: 'following tape' };
+  return true;
+}
+
+export function startWallFollow(side: 'left' | 'right' = 'left'): boolean {
+  if (simMode !== 'simulation') return false;
+  followActive = false;
+  autoMode = 'wall';
+  wallController.side = side;
+  wallController.reset();
+  physicsEngine.stop();
+  autoStatus = { mode: 'wall', state: 'tracking', detail: 'following wall' };
+  return true;
+}
+
+export function stopAutoMode() {
+  autoMode = 'none';
+  autoStatus = { mode: 'none', state: 'idle', detail: '' };
+  physicsEngine.stop();
+}
+
+export function getAutoModeStatus() {
+  return { ...autoStatus };
 }
 
 // --- Autonomous Waypoint Following ---

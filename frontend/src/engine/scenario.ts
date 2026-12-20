@@ -22,6 +22,11 @@ export interface Scenario {
   floorSize: number;          // mm
   robotStart: KinematicState;
   objects: ScenarioObject[];
+  /** Optional dark tape track (mm) for the line-follower mode. */
+  lineTrack?: Array<{ x: number; y: number }>;
+  lineWidth?: number;         // mm
+  /** Optional local twin autopilot that Start activates. */
+  autopilot?: 'line' | 'wall';
   createdAt: string;
 }
 
@@ -144,6 +149,22 @@ export const PRESETS: ScenarioPreset[] = [
     ]
   ),
   scenario(
+    'Line Course',
+    'Serpentine tape track — drive with the 3-sensor PID line follower',
+    { x: 0, y: -3750 },
+    []
+  ),
+  scenario(
+    'Wall Follow Arena',
+    'Stepped wall on the left — IR/ultrasonic wall-follow mode',
+    { x: -450, y: -4200 },
+    [
+      box('lane_wall_1', -1120, -2600, 240, 4200, 0x3b6ea8, 420),
+      box('lane_wall_2', -920, 500, 240, 2020, 0x4c9aff, 420),
+      box('lane_wall_3', -1120, 3100, 240, 3200, 0x3b6ea8, 420),
+    ]
+  ),
+  scenario(
     'Room Patrol',
     'Furniture islands — perimeter patrol loop',
     { x: -4000, y: -4000 },
@@ -166,6 +187,26 @@ export const PRESETS: ScenarioPreset[] = [
     ]
   ),
 ];
+
+// Configure the line course tape (mm) and autopilot flags after preset creation.
+{
+  const linePreset = PRESETS.find((p) => p.name === 'Line Course');
+  if (linePreset) {
+    const A = 1250; // mm lateral amplitude
+    const yStart = -3.6;
+    const freq = 0.82; // rad per metre
+    const xAt = (yM: number) => A * 1.0 * Math.sin((yM - yStart) * freq);
+    const track: Array<{ x: number; y: number }> = [];
+    for (let yM = -3.75; yM <= 3.7; yM += 0.15) {
+      track.push({ x: Number(xAt(yM).toFixed(1)), y: Number((yM * 1000).toFixed(1)) });
+    }
+    linePreset.scenario.lineTrack = track;
+    linePreset.scenario.lineWidth = 60;
+    linePreset.scenario.autopilot = 'line';
+  }
+  const wallPreset = PRESETS.find((p) => p.name === 'Wall Follow Arena');
+  if (wallPreset) wallPreset.scenario.autopilot = 'wall';
+}
 
 // LocalStorage key
 const STORAGE_KEY = 'amm-twin-scenarios';

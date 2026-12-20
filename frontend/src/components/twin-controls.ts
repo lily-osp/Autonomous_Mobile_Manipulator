@@ -3,7 +3,7 @@
 import { getTwinState, updateTwinState } from '../state/twin-state';
 import { emergencyStop, sendMovementCommand, fetchPaths, createPath, recordWaypoint as apiRecordWaypoint, stopRecording as apiStopRecording } from '../api';
 import { EXAMPLE_PATHS, type ExamplePath } from '../engine/scenario';
-import { loadWaypointPath, loadLocalWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, startLocalPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult } from './digital-twin';
+import { loadWaypointPath, loadLocalWaypointPath, clearWaypointPath, startSimulation, stopSimulation, getSimulationMode, getSimulationPresets, commandSimulation, stopSimulationRobot, startRecording, stopRecording, isRecording, getRecordingFrameCount, loadPlayback, startPlayback, pausePlayback, resumePlayback, stopPlayback, setPlaybackSpeed, getPlaybackProgress, getPlaybackState, seekPlaybackPercent, startPathFollowing, startLocalPathFollowing, stopPathFollowing, getFollowStatus, getRRTResult, startLineFollow, startWallFollow, stopAutoMode, getAutoModeStatus } from './digital-twin';
 import { renderMap, destroyMap } from './map-view';
 import { loadAllRecordings, type Recording } from '../engine/recording';
 
@@ -83,9 +83,13 @@ export function initTwinControls(parent: HTMLElement) {
       <select id="sim-preset" class="input input--sm" style="width:100%;margin-bottom:8px">
         <option value="">Select scenario...</option>
       </select>
-      <div style="display:flex;gap:4px;margin-bottom:8px">
-        <button class="twin-btn" id="sim-start" style="flex:1">Start</button>
+      <div style="display:flex;gap:4px;margin-bottom:6px">
+        <button class="twin-btn twin-btn--go" id="sim-start" style="flex:1">Start</button>
         <button class="twin-btn" id="sim-stop" style="flex:1">Stop</button>
+      </div>
+      <div style="display:flex;gap:4px;margin-bottom:8px">
+        <button class="twin-btn" id="mode-line-btn" style="flex:1">Line Follow</button>
+        <button class="twin-btn" id="mode-wall-btn" style="flex:1">Wall Follow</button>
       </div>
       <div id="sim-status" style="font-size:11px;color:var(--cds-text-placeholder);text-align:center">
         Mode: <span id="sim-mode-label">REAL</span>
@@ -302,6 +306,8 @@ export function initTwinControls(parent: HTMLElement) {
   });
 
   pathSelector.addEventListener('change', () => {
+    stopAutoMode();
+    clearAutoButtons();
     const example = exampleFromValue(pathSelector.value);
     if (example) {
       selectedExample = example;
@@ -323,6 +329,7 @@ export function initTwinControls(parent: HTMLElement) {
   clearPathBtn.addEventListener('click', () => {
     selectedExample = null;
     pathSelector.value = '';
+    stopAutoMode();
     stopPathFollowing();
     clearWaypointPath();
     followBtn.disabled = true;
@@ -334,6 +341,8 @@ export function initTwinControls(parent: HTMLElement) {
   const stopFollowBtn = containerEl.querySelector('#stop-follow-btn') as HTMLButtonElement;
 
   followBtn.addEventListener('click', async () => {
+    stopAutoMode();
+    clearAutoButtons();
     if (!isSim()) {
       alert('Start simulation first');
       return;
@@ -410,12 +419,54 @@ export function initTwinControls(parent: HTMLElement) {
   if (presets.some((p) => p.name === 'Empty Room')) {
     simPreset.value = 'Empty Room';
   }
+  const lineModeBtn = containerEl.querySelector('#mode-line-btn') as HTMLButtonElement;
+  const wallModeBtn = containerEl.querySelector('#mode-wall-btn') as HTMLButtonElement;
+
+  function clearAutoButtons() {
+    lineModeBtn.classList.remove('mode-active');
+    wallModeBtn.classList.remove('mode-active');
+  }
+
+  function startAutopilot(kind: 'line' | 'wall') {
+    const scenarioName = kind === 'line' ? 'Line Course' : 'Wall Follow Arena';
+    startSimulation(scenarioName);
+    activeScenario = scenarioName;
+    if (simPreset.value !== scenarioName) simPreset.value = scenarioName;
+    selectedExample = null;
+    pathSelector.value = '';
+    clearWaypointPath();
+    stopAutoMode();
+    clearAutoButtons();
+    const ok = kind === 'line' ? startLineFollow() : startWallFollow('left');
+    if (ok) (kind === 'line' ? lineModeBtn : wallModeBtn).classList.add('mode-active');
+    followBtn.disabled = true;
+    stopFollowBtn.disabled = !ok;
+    updateModeUi(true);
+    return ok;
+  }
+
+  lineModeBtn.addEventListener('click', () => startAutopilot('line'));
+  wallModeBtn.addEventListener('click', () => startAutopilot('wall'));
 
   simStartBtn.addEventListener('click', () => {
     const presetName = simPreset.value || 'Empty Room';
     activeScenario = presetName;
     startSimulation(presetName);
     updateModeUi(true);
+    stopAutoMode();
+    clearAutoButtons();
+    const preset = presets.find((p) => p.name === presetName);
+    if (preset?.autopilot === 'line' || preset?.autopilot === 'wall') {
+      selectedExample = null;
+      pathSelector.value = '';
+      clearWaypointPath();
+      const kind = preset.autopilot;
+      const ok = kind === 'line' ? startLineFollow() : startWallFollow('left');
+      if (ok) (kind === 'line' ? lineModeBtn : wallModeBtn).classList.add('mode-active');
+      followBtn.disabled = true;
+      stopFollowBtn.disabled = !ok;
+      return;
+    }
 
     const example = EXAMPLE_PATHS.find((p) => p.scenarioName === presetName);
     if (example) {
@@ -436,6 +487,8 @@ export function initTwinControls(parent: HTMLElement) {
 
   simStopBtn.addEventListener('click', () => {
     stopSimulation();
+    stopAutoMode();
+    clearAutoButtons();
     activeScenario = null;
     updateModeUi(false);
     rrtStatusEl.style.display = 'none';
@@ -453,9 +506,15 @@ export function initTwinControls(parent: HTMLElement) {
       return;
     }
     rrtStatusEl.style.display = '';
+    const auto = getAutoModeStatus();
+    lineModeBtn.classList.toggle('mode-active', auto.mode === 'line' && auto.state !== 'done');
+    wallModeBtn.classList.toggle('mode-active', auto.mode === 'wall' && auto.state !== 'done');
     const follow = getFollowStatus();
     const result = getRRTResult();
-    if (result) {
+    if (auto.mode !== 'none') {
+      const label = auto.mode === 'line' ? 'Line Follow' : 'Wall Follow';
+      rrtInfoEl.textContent = `${label}: ${auto.state}${auto.detail ? ' · ' + auto.detail : ''}`;
+    } else if (result) {
       rrtInfoEl.textContent = `${result.path.length} wp | tree ${result.tree.length} | ${result.reached ? 'reached' : 'partial'} | following ${follow.index}/${follow.total}`;
     } else if (follow.total > 0) {
       rrtInfoEl.textContent = follow.active
@@ -653,6 +712,8 @@ export function initTwinControls(parent: HTMLElement) {
     }
 
     stopActiveMovement();
+    stopAutoMode();
+    clearAutoButtons();
     activeMovementCmd = cmd;
 
     containerEl?.querySelectorAll('.move-btn').forEach((b) => b.classList.remove('active'));
@@ -693,6 +754,8 @@ export function initTwinControls(parent: HTMLElement) {
     activeMovementCmd = null;
     stopPathFollowing();
     stopSimulationRobot();
+    stopAutoMode();
+    clearAutoButtons();
     containerEl?.querySelectorAll('.move-btn').forEach((b) => b.classList.remove('active'));
     followBtn.disabled = false;
     stopFollowBtn.disabled = true;

@@ -185,16 +185,24 @@ test('safety regressions: E-stop, hardware-free local sim, firmware line polarit
   assert.ok(/line_left: v > threshold|const on = v > threshold/.test(model));
 });
 
-test('every preset has a collision-free example path', () => {
+test('every preset has a collision-free example path or autopilot scenario', () => {
   const { PRESETS, EXAMPLE_PATHS, scenarioToObstacles } = engine('scenario.ts');
   const { collidesAt, segmentCollides, ARENA_HALF_SIZE } = engine('collision.ts');
-  assert.ok(PRESETS.length >= 8);
+  assert.ok(PRESETS.length >= 10);
   for (const preset of PRESETS) {
     const obstacles = scenarioToObstacles(preset.scenario);
     const start = preset.scenario.robotStart;
     assert.equal(collidesAt(start.x, start.y, obstacles, 230), false, `${preset.name} start collides`);
     const paths = EXAMPLE_PATHS.filter((p) => p.scenarioName === preset.name);
-    assert.ok(paths.length >= 1, `${preset.name} has no example path`);
+    if (preset.scenario.autopilot) {
+      assert.ok(['line', 'wall'].includes(preset.scenario.autopilot));
+      if (preset.scenario.autopilot === 'line') {
+        assert.ok((preset.scenario.lineTrack?.length ?? 0) > 10, 'line course needs tape');
+        assert.ok((preset.scenario.lineWidth ?? 0) > 0);
+      }
+    } else {
+      assert.ok(paths.length >= 1, `${preset.name} has no example path`);
+    }
     for (const example of paths) {
       assert.ok(example.waypoints.length >= 2, example.name);
       let prev = null;
@@ -216,6 +224,49 @@ test('every preset has a collision-free example path', () => {
   assert.ok(freight);
   assert.ok(freight.waypoints.some((w) => w.action === 'pick'));
   assert.ok(freight.waypoints.some((w) => w.action === 'place'));
+});
+
+test('line follower PID directions and search behaviour use firmware polarity', () => {
+  const { LineFollowerController } = engine('line-follower.ts');
+  const ctrl = new LineFollowerController();
+  const cmd = ctrl.update({ line_left: 180, line_center: 900, line_right: 180 }, 1 / 30);
+  assert.equal(cmd.onLine, true);
+  assert.equal(cmd.state, 'tracking');
+  assert.ok(Math.abs(cmd.vx) < 30);
+  assert.ok(cmd.vy > 150);
+  const left = new LineFollowerController().update({ line_left: 900, line_center: 180, line_right: 180 }, 1 / 30);
+  assert.ok(left.vx < -50, `expected left strafe, got ${left.vx}`);
+  const right = new LineFollowerController().update({ line_left: 180, line_center: 180, line_right: 900 }, 1 / 30);
+  assert.ok(right.vx > 50, `expected right strafe, got ${right.vx}`);
+  const lost = new LineFollowerController().update({ line_left: 180, line_center: 180, line_right: 180 }, 1 / 30);
+  assert.equal(lost.onLine, false);
+  assert.ok(lost.omega !== 0);
+});
+
+test('wall follower regulates side distance and turns away from front blockage', () => {
+  const { TwinWallFollower } = engine('wall-follower.ts');
+  const base = {
+    laser_left_front: 360, laser_left_back: 360,
+    laser_right_front: 360, laser_right_back: 360,
+    ultra_front_left: 2000, ultra_front_right: 2000, tf_luna_distance: 2000,
+  };
+  const ctrl = new TwinWallFollower({ side: 'left', targetDistance: 360 });
+  const ok = ctrl.update(base, 1 / 30);
+  assert.equal(ok.state, 'tracking');
+  assert.ok(Math.abs(ok.vx) < 10);
+  const far = ctrl.update({ ...base, laser_left_front: 800, laser_left_back: 800 }, 1 / 30);
+  assert.ok(far.vx < -50, `expected strafe left, got ${far.vx}`);
+  ctrl.reset();
+  const close = ctrl.update({ ...base, laser_left_front: 120, laser_left_back: 120 }, 1 / 30);
+  assert.ok(close.vx > 50, `expected strafe away, got ${close.vx}`);
+  const corner = ctrl.update({ ...base, ultra_front_left: 180, ultra_front_right: 180 }, 1 / 30);
+  assert.equal(corner.state, 'corner');
+  assert.ok(corner.omega > 0);
+  const mirror = new TwinWallFollower({ side: 'right', targetDistance: 360 });
+  const rfar = mirror.update({ ...base, laser_right_front: 800, laser_right_back: 800 }, 1 / 30);
+  assert.ok(rfar.vx > 50);
+  const rcorner = mirror.update({ ...base, ultra_front_left: 180 }, 1 / 30);
+  assert.ok(rcorner.omega < 0);
 });
 
 test('playback holds current frame until its timestamp is reached', () => {

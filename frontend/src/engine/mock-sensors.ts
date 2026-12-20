@@ -86,7 +86,7 @@ export class MockSensorGenerator {
       const offset=rays===1?0:(i/(rays-1)-0.5)*spread;
       const dir=worldDirFromBearing(mount.bearingDeg+offset,state.heading);
       const ray=new THREE.Raycaster(origin,new THREE.Vector3(dir.x,dir.y,0),0,mount.maxRange*0.001);
-      const hit=ray.intersectObjects(this.obstacleMeshes,true)[0];
+      const hit=ray.intersectObjects(this.obstacleMeshes,false)[0];
       if (hit) closest=Math.min(closest,hit.distance*1000);
     }
     return closest;
@@ -102,7 +102,7 @@ export class MockSensorGenerator {
     for (const [key,mount] of Object.entries(SENSOR_MOUNTS)) {
       if (key.startsWith('line_')) {
         const ray=new THREE.Raycaster(this.origin(mount,state),new THREE.Vector3(0,0,-1),0,0.1);
-        const hit=ray.intersectObjects([...this.lineMeshes,...this.obstacleMeshes],true)[0];
+        const hit=ray.intersectObjects([...this.lineMeshes,...this.obstacleMeshes],false)[0];
         let onLine=false;
         if (hit && hit.object instanceof THREE.Mesh) {
           const mats=Array.isArray(hit.object.material)?hit.object.material:[hit.object.material];
